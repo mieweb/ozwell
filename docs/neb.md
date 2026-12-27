@@ -281,9 +281,7 @@ users blocks screenshots, input, window inspection, AX and clipboard for the
 unavailable session. Independently shared shell/PTY and file APIs remain
 available while the daemon lives.
 
-The session detector checks the daemon UID's console ownership, login completion
-and explicit lock evidence in IORegistry. Missing, malformed or ambiguous
-evidence returns `unknown`. The login UUID identifies a generation when supplied;
+Neb requires one active console owned by its OS user, a completed login, and an explicit system-wide unlocked signal from macOS. Some macOS versions omit the per-session lock flag while unlocked. Either lock flag reporting locked blocks desktop access. Ambiguous console ownership and missing or malformed unlock evidence also block access. The login UUID identifies a generation when supplied;
 otherwise Neb uses a random daemon-boot generation, not a new identity every
 poll. The IORegistry fields need verification on each supported macOS release.
 An unreachable helper is reported as `unavailable`. Desktop calls check session

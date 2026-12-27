@@ -13,7 +13,7 @@ const install = process.cwd();
 const hosts = [];
 const token = randomBytes(32).toString('hex');
 const mode = process.argv[2] || 'shell';
-assert(['shell', 'locked', 'available'].includes(mode), 'Expected shell, locked or available');
+assert(['shell', 'locked', 'available', 'transition'].includes(mode), 'Expected shell, locked, available or transition');
 const windows = process.platform === 'win32';
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
   !/^(ORCHESTRATOR_|NEB_|OZWELL_|PROVIDER_URI$|DATABASE_URL$|TOOL_CATALOG$|DEPLOYMENT_MODE$|OTEL_)/i.test(name)));
@@ -82,6 +82,7 @@ try {
   const npx = windows ? process.execPath : 'npx';
   const npxArgs = windows ? [join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js')] : [];
   const neb = launch(npx, [...npxArgs, '--offline', 'ozwell', 'neb', link], {
+    ...(mode === 'transition' && process.env.PACKED_TEST_CUA_SOCKET ? { NEB_CUA_SOCKET: process.env.PACKED_TEST_CUA_SOCKET } : {}),
     NEB_SHARING_FILE: policy, NEB_TOKEN_FILE: join(root, 'token'), NEB_EMP_FILE: join(root, 'emp'), NEB_OPEN: 'false',
     NEB_CONNECTOR_STATE_FILE: join(root, 'identity.json'), NEB_PORT: String(await port()), NEB_DEVICE_NAME: 'packaged-test',
   });
@@ -99,19 +100,24 @@ try {
   const diagnostic = String(result.stderr ?? '').replaceAll(token, '[redacted]').replaceAll(link, '[redacted]').slice(0, 1024);
   assert.equal(result.exit_code, 0, `Shared shell identity check failed (exit ${result.exit_code}): ${diagnostic}`);
   assert.equal(result.stdout.trim().split('\\').at(-1).toLowerCase(), userInfo().username.split('\\').at(-1).toLowerCase());
-  const acquired = await request(id + '/acquire', {});
-  if (mode === 'available') {
-    assert.equal(acquired.status, 200);
-    const { id: lease_id, fence } = await acquired.json();
-    assert.equal((await request(id + '/acquire', {}, 'second')).status, 403);
-    const desktop = await request(id + '/call', { name:'list_windows', lease_id, fence });
-    assert.equal(desktop.status, 200);
-    assert(!(await desktop.json()).isError, 'desktop read failed');
-    assert.equal((await request(id + '/release', { lease_id, fence })).status, 200);
+  if (mode === 'transition') {
+    const { checkLockTransition } = await import('./check-lock-transition.mjs');
+    await checkLockTransition(origin, token, device.device_id, whoami);
   } else {
-    if (mode === 'locked') assert.equal(device.status.session.state, 'locked');
-    assert.equal(device.status.desktop_available, false);
-    assert.equal(acquired.status, 403);
+    const acquired = await request(id + '/acquire', {});
+    if (mode === 'available') {
+      assert.equal(acquired.status, 200);
+      const { id: lease_id, fence } = await acquired.json();
+      assert.equal((await request(id + '/acquire', {}, 'second')).status, 403);
+      const desktop = await request(id + '/call', { name:'list_windows', lease_id, fence });
+      assert.equal(desktop.status, 200);
+      assert(!(await desktop.json()).isError, 'desktop read failed');
+      assert.equal((await request(id + '/release', { lease_id, fence })).status, 200);
+    } else {
+      if (mode === 'locked') assert.equal(device.status.session.state, 'locked');
+      assert.equal(device.status.desktop_available, false);
+      assert.equal(acquired.status, 403);
+    }
   }
   console.log('Packed npx ozwell neb paired on ' + process.platform + '/' + process.arch + '; shell ran as the provisioning user; desktop mode: ' + mode);
   if (provider) {

@@ -16,7 +16,7 @@ const run: MacSessionRunner = (file, args, input) => new Promise((resolve, rejec
   child.stdin?.end(input);
 });
 
-/** IORegistry's console-session evidence is optional: absent fields never mean unlocked. */
+/** Require a unique, logged-in console owner and an explicit global unlock. */
 export function macSessionStatus(value: unknown, identity: { uid: number; name: string; generation: string }): DesktopSessionStatus {
   const root = record(Array.isArray(value) ? value[0] : value);
   const fallback: DesktopSessionStatus = {
@@ -24,10 +24,13 @@ export function macSessionStatus(value: unknown, identity: { uid: number; name: 
     user: { id: String(identity.uid), name: identity.name }, reason: 'macOS console-session evidence is unavailable',
   };
   if (!root || !Array.isArray(root.IOConsoleUsers)) return fallback;
-  const own = root.IOConsoleUsers.map(record).filter((entry): entry is RecordValue => entry?.kCGSSessionUserIDKey === identity.uid);
+  const sessions = root.IOConsoleUsers.map(record).filter((entry): entry is RecordValue => entry !== undefined);
+  const own = sessions.filter(entry => entry.kCGSSessionUserIDKey === identity.uid);
   if (!own.length) return { ...fallback, state: 'inactive', reason: 'The daemon user has no graphical login session' };
-  const onConsole = own.filter((entry) => entry.kCGSSessionOnConsoleKey === true);
-  if (onConsole.length > 1 || (!onConsole.length && own.length > 1)) return { ...fallback, reason: 'macOS reported ambiguous graphical login sessions for the daemon user' };
+  const onConsole = sessions.filter(entry => entry.kCGSSessionOnConsoleKey === true);
+  if (onConsole.length > 1 || (!onConsole.length && own.length > 1)) return { ...fallback, reason: 'macOS reported ambiguous graphical login sessions' };
+  if (onConsole.length === 1 && onConsole[0].kCGSSessionUserIDKey !== identity.uid)
+    return { ...fallback, state: 'inactive', reason: 'The daemon user does not own the active console desktop' };
   const session = onConsole[0] ?? own[0];
   const id = session.kCGSSessionAuditIDKey ?? session.kCGSSessionIDKey;
   const uuid = session.CGSSessionUniqueSessionUUID;
@@ -41,8 +44,9 @@ export function macSessionStatus(value: unknown, identity: { uid: number; name: 
   if (session.kCGSSessionOnConsoleKey !== true || session.kCGSessionLoginDoneKey !== true) return base;
   const lock = session.CGSSessionScreenIsLocked;
   if (lock === true || root.IOConsoleLocked === true) return { ...base, state: 'locked', reason: 'The daemon user’s console desktop is locked' };
-  // Both independent fields must explicitly agree before accepting desktop work.
-  if (lock !== false || root.IOConsoleLocked !== false) return { ...base, reason: 'macOS did not explicitly confirm an unlocked console desktop' };
+  // On an unlocked Mac, IORegistry can omit the per-login lock key entirely.
+  if (root.IOConsoleLocked !== false || (Object.hasOwn(session, 'CGSSessionScreenIsLocked') && lock !== false))
+    return { ...base, reason: 'macOS did not explicitly confirm an unlocked console desktop' };
   const { reason: _reason, ...available } = base;
   return { ...available, state: 'available' };
 }

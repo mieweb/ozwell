@@ -21,6 +21,24 @@ describe('macOS graphical session evidence', () => {
     expect(macSessionStatus(registry({ ...own, kCGSessionLoginDoneKey: false }), identity).state).toBe('inactive');
   });
 
+  it('accepts an omitted per-login lock flag only with an explicitly unlocked active console', () => {
+    const { CGSSessionScreenIsLocked: _, ...withoutLock } = own;
+    expect(macSessionStatus(registry(withoutLock), identity).state).toBe('available');
+    expect(macSessionStatus(registry(withoutLock, true), identity).state).toBe('locked');
+    expect(macSessionStatus({ IOConsoleUsers: [withoutLock] }, identity).state).toBe('unknown');
+    expect(macSessionStatus(registry(withoutLock, 'false'), identity).state).toBe('unknown');
+    for (const malformed of [null, 'false', 0])
+      expect(macSessionStatus(registry({ ...withoutLock, CGSSessionScreenIsLocked: malformed }), identity).state).toBe('unknown');
+  });
+
+  it('requires one console owner across all logged-in users', () => {
+    const other = { ...own, kCGSSessionUserIDKey: 502 };
+    const state = (...sessions: unknown[]) => macSessionStatus({ IOConsoleLocked: false, IOConsoleUsers: sessions }, identity).state;
+    expect(state(own, other)).toBe('unknown');
+    expect(state(own, { ...other, kCGSSessionOnConsoleKey: false })).toBe('available');
+    expect(state({ ...own, kCGSSessionOnConsoleKey: false }, other)).toBe('inactive');
+  });
+
   it('fails closed on missing, malformed, or ambiguous evidence instead of assuming unlocked', () => {
     for (const value of [null, {}, { IOConsoleUsers: null }, registry({ ...own, CGSSessionScreenIsLocked: undefined }), { ...registry(), IOConsoleLocked: undefined },
       registry({ ...own, kCGSSessionOnConsoleKey: undefined }), { IOConsoleUsers: [own, own], IOConsoleLocked: false }]) {
