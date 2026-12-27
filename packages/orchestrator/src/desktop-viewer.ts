@@ -54,8 +54,8 @@ interface Viewer {
   sequence: number;
   input: number;
   frames: Array<z.infer<typeof frameMeta>>;
-  busy: boolean;
-  closing: boolean;
+  pending?: Promise<unknown>;
+  closing?: Promise<boolean>;
 }
 
 type Session = (req: FastifyRequest) => Promise<{ user: string } | null>;
@@ -83,14 +83,23 @@ export function desktopRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
     return { owner: identity.user, info, connection: info.connection_id };
   }
 
-  async function close(device: string, v: Viewer) {
-    v.closing = true;
-    if (v.busy || active.get(device) !== v) return;
-    active.delete(device);
+  function close(device: string, v: Viewer) {
+    return v.closing ??= release(device, v);
+  }
+  async function release(device: string, v: Viewer) {
+    // Neb rejects release while desktop work is in flight. Wait for its
+    // receipt, even on failure, and keep the reservation until Neb replies.
+    await v.pending?.catch(() => {});
     try {
-      if (hub.status(v.owner, device).connection_id === v.connection)
+      if (active.get(device) === v && hub.status(v.owner, device).connection_id === v.connection)
         await hub.request(v.owner, device, { action: 'release', ...v.lease }, timeout);
-    } catch { /* Disconnect fences the lease. Otherwise Neb expires it on its own clock. */ }
+      return true;
+    } catch {
+      // A disconnect fences the lease. Otherwise Neb expires it on its own clock.
+      return false;
+    } finally {
+      if (active.get(device) === v) active.delete(device);
+    }
   }
   const reap = setInterval(() => {
     for (const [device, v] of active) if (Date.now() - v.renewed >= ttl) void close(device, v);
@@ -112,7 +121,7 @@ export function desktopRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
     if (action === 'open') {
       z.strictObject({}).parse(req.body);
       const existing = active.get(device);
-      if (existing && existing.connection === connection && Date.now() - existing.renewed < ttl)
+      if (existing && existing.connection === connection && (existing.closing || Date.now() - existing.renewed < ttl))
         throw new DeviceError('busy', 'This desktop is already open. Pause the other viewer before reconnecting.', 409);
       const caller_id = 'browser:' + encodeURIComponent(owner);
       const renewed = Date.now();
@@ -120,7 +129,7 @@ export function desktopRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
       const v: Viewer = {
         owner, connection, renewed, handle: randomUUID(), control: info.status.viewer.control === true,
         lease: { caller_id, lease_id: lease.id, fence: lease.fence },
-        sequence: 0, input: 0, frames: [], busy: false, closing: false,
+        sequence: 0, input: 0, frames: [],
       };
       active.set(device, v);
       if (reply.raw.destroyed) await close(device, v);
@@ -131,10 +140,14 @@ export function desktopRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
     const command = action === 'input' ? input.parse(req.body) : undefined;
     const body = command ?? handle.parse(req.body);
     const v = active.get(device);
-    if (!v || v.closing || v.owner !== owner || v.handle !== body.viewer || v.connection !== connection || Date.now() - v.renewed >= ttl)
+    if (!v || v.owner !== owner || v.handle !== body.viewer || v.connection !== connection || Date.now() - v.renewed >= ttl ||
+        (v.closing && action !== 'release'))
       throw new DeviceError('permission_denied', 'This viewing session ended. Reconnect to continue.', 403);
-    if (action === 'release') { await close(device, v); return { closed: true }; }
-    if (v.busy) throw new DeviceError('busy', 'Wait for the previous desktop operation.', 409);
+    if (action === 'release') {
+      if (!await close(device, v)) throw new DeviceError('completion_unknown', 'Could not confirm desktop release.', 409);
+      return { closed: true };
+    }
+    if (v.pending) throw new DeviceError('busy', 'Wait for the previous desktop operation.', 409);
     let name = 'screenshot';
     let args: Record<string, unknown> = { format: 'jpeg', max_dimension: 1600 };
     if (command) {
@@ -149,18 +162,19 @@ export function desktopRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
       args = payload;
       v.input++;
     }
-    v.busy = true;
     try {
       if (Date.now() - v.renewed >= ttl / 2) {
         const start = Date.now();
-        await hub.request(owner, device, { action: 'renew', ...v.lease, ttl_ms: ttl, sequence: ++v.sequence }, timeout);
+        v.pending = hub.request(owner, device, { action: 'renew', ...v.lease, ttl_ms: ttl, sequence: ++v.sequence }, timeout);
+        await v.pending;
         v.renewed = start;
       }
       if (v.closing || reply.raw.destroyed || hub.status(owner, device).connection_id !== connection)
         throw new DeviceError('target_unavailable', 'The desktop connection ended.', 409);
-      const result = await hub.request(owner, device, {
+      v.pending = hub.request(owner, device, {
         action: 'viewer', ...v.lease, sequence: ++v.sequence, name, arguments: args,
       }, timeout);
+      const result = await v.pending;
       if (!result || (result as { isError?: boolean }).isError || v.closing)
         throw new DeviceError('target_unavailable', 'Desktop operation failed. Check the device before retrying.', 409);
       if (action === 'input') return { ok: true };
@@ -173,11 +187,10 @@ export function desktopRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
       v.frames = [meta, ...v.frames.slice(0, 2)];
       return reply.header('x-screenshot-id', meta.screenshot_id).type('image/jpeg').send(Buffer.from(image.data, 'base64'));
     } catch (error) {
-      v.closing = true;
+      await close(device, v);
       throw error;
     } finally {
-      v.busy = false;
-      if (v.closing) await close(device, v);
+      v.pending = undefined;
     }
   });
 }

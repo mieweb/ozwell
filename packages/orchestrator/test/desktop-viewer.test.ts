@@ -22,6 +22,12 @@ afterEach(async () => {
   for (const close of cleanups.splice(0).reverse()) await close();
 });
 
+function hold() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 async function fixture({ assets = ['desktop'], viewOnly = false }: { assets?: Asset[]; viewOnly?: boolean } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'neb-viewer-'));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
@@ -150,22 +156,103 @@ describe('browser desktop over the outbound Neb channel', () => {
     expect(f.screenshot).toHaveBeenCalledTimes(1);
   });
 
-  it('discards a pending frame when the tab releases the desktop', async () => {
+  it.each(['frame', 'input'] as const)('waits for an in-flight %s and lease teardown before acknowledging Pause', async action => {
     const f = await fixture();
     const viewer = await f.open();
-    const capture = f.screenshot.getMockImplementation()!;
-    let finish!: () => void;
-    const hold = new Promise<void>(resolve => { finish = resolve; });
-    f.screenshot.mockImplementationOnce(async () => { await hold; return capture(); });
-    const frame = f.post('frame', { viewer }).then(reply => reply);
+    const lease = f.broker.current()!;
+    const work = hold();
+    const receipt = hold();
+    if (action === 'frame') {
+      const capture = f.screenshot.getMockImplementation()!;
+      f.screenshot.mockImplementationOnce(async () => { await work.promise; return capture(); });
+    } else {
+      expect((await f.post('frame', { viewer })).statusCode).toBe(200);
+      const type = f.keyboard.getMockImplementation()!;
+      f.keyboard.mockImplementationOnce(async () => { await work.promise; return type(); });
+    }
+    const request = f.hub.request.bind(f.hub);
+    const release = vi.fn(async (...args: Parameters<typeof request>) => {
+      const response = await request(...args);
+      await receipt.promise;
+      return response;
+    });
+    vi.spyOn(f.hub, 'request').mockImplementation((...args) =>
+      args[2].action === 'release' ? release(...args) : request(...args));
+    const payload = action === 'frame' ? { viewer } :
+      { viewer, kind: 'keyboard', sequence: 1, event: { action: 'type', text: 'Sample' } };
+    const pending = f.post(action, payload).then(reply => reply.statusCode);
+    const operation = action === 'frame' ? f.screenshot : f.keyboard;
+    const acknowledged = vi.fn();
+    const pause = () => f.post('release', { viewer }).then(reply => { acknowledged(); return reply.statusCode; });
     try {
-      await vi.waitFor(() => expect(f.screenshot).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(operation).toHaveBeenCalledTimes(1));
       expect((await f.post('frame', { viewer })).statusCode).toBe(409);
-      expect((await f.post('release', { viewer })).statusCode).toBe(200);
+      const first = pause();
+      // A new frame is denied as soon as teardown starts, before releasing Neb.
+      await vi.waitFor(async () => expect((await f.post('frame', { viewer })).statusCode).toBe(403));
+      expect(release).not.toHaveBeenCalled();
+      expect(acknowledged).not.toHaveBeenCalled();
+      expect(f.broker.current()?.id).toBe(lease.id);
+      work.resolve();
+      await vi.waitFor(() => expect(f.broker.current()).toBeNull());
+      const second = pause();
+      expect((await f.post('open', {})).statusCode).toBe(409);
+      expect(acknowledged).not.toHaveBeenCalled();
+      receipt.resolve();
+      expect(await first).toBe(200);
+      const resumed = await f.open();
+      expect(resumed).not.toBe(viewer);
+      expect(f.broker.current()!.fence).toBeGreaterThan(lease.fence);
+      expect(await second).toBe(200);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(await pending).toBe(409);
+      expect(operation).toHaveBeenCalledTimes(1);
+      expect((await f.post('frame', { viewer: resumed })).statusCode).toBe(200);
+    } finally {
+      work.resolve();
+      receipt.resolve();
+    }
+  });
+
+  it('waits for a pending renewal on Pause without dispatching the next frame', async () => {
+    const f = await fixture();
+    const viewer = await f.open();
+    const now = Date.now;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + 11_000);
+    const receipt = hold();
+    const request = f.hub.request.bind(f.hub);
+    const renew = vi.fn(async (...args: Parameters<typeof request>) => {
+      const response = await request(...args);
+      await receipt.promise;
+      return response;
+    });
+    vi.spyOn(f.hub, 'request').mockImplementation((...args) =>
+      args[2].action === 'renew' ? renew(...args) : request(...args));
+    try {
+      const frame = f.post('frame', { viewer }).then(reply => reply.statusCode);
+      await vi.waitFor(() => expect(renew).toHaveBeenCalledOnce());
+      const pause = f.post('release', { viewer }).then(reply => reply.statusCode);
+      await vi.waitFor(async () => expect((await f.post('frame', { viewer })).statusCode).toBe(403));
       expect(f.broker.current()).toBeTruthy();
-    } finally { finish(); }
-    expect((await frame).statusCode).toBe(409);
-    expect(f.broker.current()).toBeNull();
+      receipt.resolve();
+      expect(await pause).toBe(200);
+      expect(f.broker.current()).toBeNull();
+      expect(await frame).toBe(409);
+      expect(f.screenshot).not.toHaveBeenCalled();
+    } finally {
+      receipt.resolve();
+      clock.mockRestore();
+    }
+  });
+
+  it('does not acknowledge release when Neb fails to confirm teardown', async () => {
+    const f = await fixture();
+    const viewer = await f.open();
+    vi.spyOn(f.hub, 'request').mockRejectedValueOnce(new Error('disconnected'));
+    const response = await f.post('release', { viewer });
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error.reason).toBe('completion_unknown');
+    expect((await f.post('frame', { viewer })).statusCode).toBe(403);
   });
 
   it('renews the same lease while the tab is active and fences it after inactivity', async () => {

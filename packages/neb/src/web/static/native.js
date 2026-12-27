@@ -13,10 +13,10 @@ let session;
 let releasing;
 let controlling = false;
 
-async function request(url, body, keepalive = false) {
+async function request(url, body, { keepalive = false, timeout = 12000 } = {}) {
   const response = await fetch(url, {
     method: body ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store',
-    redirect: 'error', keepalive, signal: AbortSignal.timeout(12000),
+    redirect: 'error', keepalive, signal: AbortSignal.timeout(timeout),
     ...(body && { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   });
   if (!response.ok) {
@@ -27,7 +27,7 @@ async function request(url, body, keepalive = false) {
   }
   return response;
 }
-const relay = (action, body, keepalive) => request(location.pathname + '/' + action, body, keepalive);
+const relay = (action, body, options) => request(location.pathname + '/' + action, body, options);
 
 function setControl(on) {
   controlling = on;
@@ -41,9 +41,11 @@ function setControl(on) {
 }
 
 function release(s) {
-  if (!s.viewer) return;
-  releasing = relay('release', { viewer: s.viewer }, true).catch(() => {});
-  s.viewer = undefined;
+  if (!s.opening) return;
+  // A tab can be hidden before open returns its handle. Resume must wait for
+  // that reservation too. Allow time for renewal, an operation and teardown.
+  releasing = s.opening.then(({ viewer }) =>
+    relay('release', { viewer }, { keepalive: true, timeout: 30000 })).catch(() => {});
 }
 
 // Never leave a stale desktop visible, or dispatch queued keys into a new login.
@@ -88,9 +90,10 @@ async function start() {
     if (remote) {
       await releasing;
       if (s !== session) return;
-      const opened = await (await relay('open', {})).json();
+      s.opening = relay('open', {}).then(response => response.json());
+      const opened = await s.opening;
+      if (s !== session) return;
       s.viewer = opened.viewer;
-      if (s !== session) { release(s); return; }
       s.canControl = opened.control;
       s.backend = opened.backend;
       el('device').textContent = opened.name;
@@ -147,7 +150,12 @@ async function pump(s) {
   s.busy = true;
   const start = performance.now();
   try {
-    if (s.queue.length && start - s.lastFrame < 400) {
+    // Clicks can arrive while a capture is in flight. Allow one newer frame
+    // for responsiveness, then drain events tied to the previous frame before
+    // another capture can push their coordinates out of the relay's history.
+    const previousFramePending = s.queue.some(({ kind, event }) =>
+      kind === 'pointer' && event.screenshot_id !== s.image);
+    if (s.queue.length && (start - s.lastFrame < 400 || previousFramePending)) {
       const { kind, event } = s.queue.shift();
       if (remote) await relay('input', { viewer: s.viewer, sequence: ++s.sequence, kind, event });
       else await request('/api/v1/input/' + kind, event);
