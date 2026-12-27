@@ -94,7 +94,8 @@ try {
   const call = await shell.json();
   assert(!call.isError, 'shared shell failed');
   const result = JSON.parse(call.content[0].text);
-  assert.equal(result.exit_code, 0);
+  const diagnostic = String(result.stderr ?? '').replaceAll(token, '[redacted]').replaceAll(link, '[redacted]').slice(0, 2048);
+  assert.equal(result.exit_code, 0, `whoami failed in the shared shell (state ${result.state}, exit ${result.exit_code}): ${diagnostic}`);
   assert.equal(result.stdout.trim().split('\\').at(-1).toLowerCase(), userInfo().username.split('\\').at(-1).toLowerCase());
   const acquired = await request(id + '/acquire', {});
   if (mode === 'available') {
