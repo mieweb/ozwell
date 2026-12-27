@@ -1,6 +1,7 @@
 **
 !packages/
 !packages/neb/
+!packages/neb/package.json
 !packages/neb/src/
 !packages/neb/src/session.ts
 !packages/neb/src/device/

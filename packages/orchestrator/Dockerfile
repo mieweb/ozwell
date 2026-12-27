@@ -3,6 +3,8 @@ FROM node:26-trixie-slim AS build
 WORKDIR /src/packages/orchestrator
 COPY packages/orchestrator/package*.json ./
 RUN npm ci --no-audit --no-fund
+# NodeNext reads the nearest package.json to classify the shared protocol as ESM.
+COPY packages/neb/package.json ../neb/package.json
 COPY packages/neb/src/device/protocol.ts ../neb/src/device/protocol.ts
 COPY packages/neb/src/session.ts ../neb/src/session.ts
 COPY packages/orchestrator/tsconfig*.json ./

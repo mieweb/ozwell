@@ -25,6 +25,9 @@ jobs:
       - run: npm --prefix packages/orchestrator run typecheck
       - if: runner.os == 'Linux'
         run: npm --prefix packages/orchestrator test
+      - name: Compile Orchestrator with the Docker build context
+        if: runner.os == 'Linux'
+        run: docker build --target build -f packages/orchestrator/Dockerfile .
       - name: Install and pair the matching package tarballs
         shell: bash
         run: |
