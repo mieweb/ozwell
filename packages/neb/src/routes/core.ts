@@ -176,7 +176,7 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
   app.get('/api/v1/displays', {
     schema: {
       tags: ['system'], summary: 'List monitors',
-      description: 'RandR outputs with their placement on the root window; a single "root" display when RandR is unavailable.',
+      description: 'Active RandR outputs with the configured primary first. The first active output is used if no primary is available. Without RandR, a single "root" display is returned.',
       response: {
         200: record('Connected displays', {
           displays: prop('array', 'Displays, primary first', {
