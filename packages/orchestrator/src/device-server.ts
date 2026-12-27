@@ -9,7 +9,7 @@ import { DeviceHub } from './device-hub.ts';
 import { DeviceError, DeviceStore } from './device-store.ts';
 import { buildDeviceMcp, executeDeviceTool } from './device-tools.ts';
 import { buildMcpServer, type OrchestratorDeps } from './mcp.ts';
-import { requesterOf, tokenOk } from './server.ts';
+import { invalidRequester, requesterOf, tokenOk } from './server.ts';
 import { createBrowserOidc, type BrowserOidcOptions } from './browser-oidc.ts';
 import { browserGuides, browserHome, browserLanding, browserPairing, pairingScriptHash } from './browser-home.ts';
 import { readBrowserSession } from './browser-session.ts';
@@ -93,7 +93,7 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
     if ((path === '/health' && req.method === 'GET') || (path === '/device/v1/enroll' && req.method === 'POST') || (path === '/device/v1/connect' && req.method === 'GET')) return;
     const auth = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '');
     if (!tokenOk(opts.token, auth?.[1])) return reply.code(401).header('www-authenticate', 'Bearer').send({ error: { reason: 'unauthenticated', message: 'missing or invalid token' } });
-    if (!requesterOf(req)) return reply.code(400).send({ error: { reason: 'invalid_request', message: 'X-Ozwell-User-Id header is required' } });
+    if (!requesterOf(req)) return reply.code(400).send(invalidRequester);
   });
   await app.register(websocket, { options: { maxPayload: MAX_FRAME_BYTES } });
   const origin = () => {

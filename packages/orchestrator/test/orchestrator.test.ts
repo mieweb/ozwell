@@ -133,6 +133,15 @@ describe('auth and headers', () => {
     expect((await rpc(null, 'tools/list')).status).toBe(400);
     expect((await fetch(`${base}/health`)).status).toBe(204);
   });
+
+  it('rejects oversized owner and agent identities instead of truncating them', async () => {
+    const owner = 'u'.repeat(256), agent = 'a'.repeat(64);
+    const list = (id: string, name: string) => rpc(id, 'tools/list', {}, PSK, { 'x-ozwell-agent-name': name });
+    expect((await list(owner, agent)).status).toBe(200);
+    for (const response of [await list(owner + '1', agent), await list(owner, agent + '1')]) {
+      expect(response).toMatchObject({ status: 400, body: { error: { reason: 'invalid_request' } } });
+    }
+  });
 });
 
 describe('tools', () => {
@@ -404,6 +413,47 @@ describe('computers that report stopped while they are created (opensource-serve
     base = `http://127.0.0.1:${(s.server.address() as any).port}`;
     try { await fn(); } finally { base = prev; await s.close(); }
   }
+
+  it('rejects provider records reassigned in place while the health request is pending', async () => {
+    const p = memoryProvider(instance.url, 'old-token');
+    const original = await p.create({ owner: { id: 'alice' } });
+    const endpoint = await unavailable(() => {
+      original.owner = 'bob';
+      original.token = 'bob-token';
+    });
+    original.internalUrl = endpoint.url;
+    try {
+      await withServer(p, 0, async () => {
+        const result = await tool('alice', 'get_computer', { instance_id: original.id });
+        expect(result).toMatchObject({ isError: true, data: { error: { reason: 'target_unavailable' } } });
+        expect(JSON.stringify(result)).not.toContain('bob-token');
+      });
+    } finally { await endpoint.app.close(); }
+  });
+
+  it.each(['create_computer', 'get_computer', 'start_computer'])('%s never probes or returns a new owner’s allocation', async name => {
+    const p = memoryProvider(instance.url, 'old-token');
+    const original = await p.create({ owner: { id: 'alice' } });
+    let probes = 0;
+    const replacement = await unavailable(() => { probes++; });
+    try {
+      // The initial lookup belongs to Alice. A provider ID can be reused before the first readiness poll.
+      let initial = name !== 'create_computer';
+      p.get = async id => {
+        if (initial) {
+          initial = false;
+          return { ...original, stopped: name === 'start_computer' };
+        }
+        return { ...original, id, owner: 'bob', internalUrl: replacement.url, token: 'bob-token' };
+      };
+      await withServer(p, 0, async () => {
+        const result = await tool('alice', name, name === 'create_computer' ? {} : { instance_id: original.id });
+        expect(probes).toBe(0);
+        expect(result).toMatchObject({ isError: true, data: { error: { reason: 'target_unavailable' } } });
+        expect(JSON.stringify(result)).not.toContain('bob-token');
+      });
+    } finally { await replacement.app.close(); }
+  });
 
   it('create_computer waits through the brief offline and comes back ready', async () => {
     const p = provisioningProvider(instance.url, 2);

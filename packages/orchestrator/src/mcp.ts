@@ -119,9 +119,16 @@ export interface OrchestratorDeps {
   enrollmentOrigin?: () => string;
 }
 
+function requireOwned(c: Computer | null, id: string, owner: string): Computer {
+  if (!c || c.owner !== owner || c.id !== id) throw new InstanceError('target_unavailable', `no computer ${id}; call list_computers`);
+  return c;
+}
+
 /** Is the computer up? (Re-reads it: providers may only learn URLs while it starts.) */
-export async function isReady(provider: Provider, id: string): Promise<{ c: Computer | null; ready: boolean }> {
+export async function isReady(provider: Provider, id: string, owner?: string): Promise<{ c: Computer | null; ready: boolean }> {
   const c = await provider.get(id);
+  // Providers can reuse an ID while we wait. Check the new record before contacting its URL.
+  if (c && owner !== undefined) requireOwned(c, id, owner);
   if (!c?.internalUrl) return { c, ready: false };
   try {
     return { c, ready: (await fetch(`${c.internalUrl}/health`, { signal: AbortSignal.timeout(3000) })).status === 204 };
@@ -133,19 +140,21 @@ export async function isReady(provider: Provider, id: string): Promise<{ c: Comp
 /** Wait until ready or the budget runs out (wait, then hand off; see create_computer). While
  * `starting`, a stopped status is expected (the platform hasn't caught up) and not final. */
 export function waitReady(provider: Provider, c: Computer, timeoutMs: number, starting = false, intervalMs = 1500) {
+  const { id, owner } = c;
   return tracer.startActiveSpan('readiness.poll', { attributes: { 'ozwell.instance_id': c.id, 'ozwell.starting': starting } }, async (span) => {
     const end = Date.now() + timeoutMs;
     let last = { c: c as Computer | null, ready: false };
     try {
       for (let attempt = 1; ; attempt++) {
-        last = await isReady(provider, c.id);
+        last = await isReady(provider, id, owner);
         // /health can answer before the provider stops reporting the computer as stopped.
         const ready = last.ready && !last.c?.stopped;
         const dead = last.c?.stopped ? !(starting || settling(last.c)) : ['failed', 'missing', 'dead'].includes(last.c?.status ?? '');
         span.addEvent('attempt', { attempt, 'ozwell.status': last.c?.status ?? 'missing', 'ozwell.health_ok': last.ready });
         if (ready || dead || Date.now() >= end) {
           span.setAttributes({ 'ozwell.ready': ready, 'ozwell.attempts': attempt, 'ozwell.dead': dead });
-          return { c: last.c ?? c, ready };
+          // A provider may mutate its record while the health request is in flight.
+          return { c: { ...requireOwned(last.c ?? c, id, owner) }, ready };
         }
         await new Promise((r) => setTimeout(r, intervalMs));
       }
@@ -253,9 +262,11 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     if (typeof id !== 'string' || !id) throw new InstanceError('invalid_request', 'instance_id is required');
     const c = await timed('get', () => provider.get(id));
     deps.cache?.set(c, id); // every fresh lookup refreshes (or drops) the cached entry
-    if (!c || c.owner !== user.id) throw new InstanceError('target_unavailable', `no computer ${id}; call list_computers`);
-    return c;
+    return requireOwned(c, id, user.id);
   };
+
+  const waitForMine = (c: Computer, starting = false) =>
+    waitReady(provider, requireOwned(c, c.id, user.id), deps.readyTimeoutMs ?? CREATE_WAIT_MS, starting);
 
   /** For desktop tools: a cached running computer, else a fresh lookup. */
   const target = async (id: unknown): Promise<{ c: Computer; hit: boolean }> => {
@@ -334,13 +345,13 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
             ? createManagedComputer(provider, options, deps.devices.store, deps.enrollmentOrigin())
             : provider.create(options));
           // Still starting even if the platform briefly reports it stopped.
-          const { c, ready } = await waitReady(provider, created, deps.readyTimeoutMs ?? CREATE_WAIT_MS, true);
+          const { c, ready } = await waitForMine(created, true);
           return observed(c, ready);
         }
         case 'get_computer': {
           const c0 = await mine(args.instance_id);
           linkOp(ops?.inFlight(c0.id));
-          const { c, ready } = await waitReady(provider, c0, deps.readyTimeoutMs ?? CREATE_WAIT_MS);
+          const { c, ready } = await waitForMine(c0);
           return observed(c, ready);
         }
         case 'start_computer': {
@@ -353,7 +364,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
           const started = stopped ? await operation('start', c0.id, () => provider.start(c0.id)) : c0;
           deps.cache?.delete(c0.id); // its URL may change on start: the next desktop call looks it up
           if (!stopped) linkOp(ops?.inFlight(c0.id));
-          const { c, ready } = await waitReady(provider, started, deps.readyTimeoutMs ?? CREATE_WAIT_MS, c0.stopped);
+          const { c, ready } = await waitForMine(started, c0.stopped);
           return observed(c, ready);
         }
         case 'stop_computer': {

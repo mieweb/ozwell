@@ -18,14 +18,21 @@ function header(req: FastifyRequest, name: string): string | undefined {
   return s?.trim() || undefined;
 }
 
+export const invalidRequester = { error: {
+  reason: 'invalid_request',
+  message: 'X-Ozwell-User-Id is required (maximum 256 characters). X-Ozwell-Agent-Name may contain up to 64 characters.',
+} };
+
 export function requesterOf(req: FastifyRequest): Requester | null {
   const id = header(req, 'x-ozwell-user-id');
-  if (!id) return null;
+  const agentName = header(req, 'x-ozwell-agent-name');
+  // Owner and lease identities must stay distinct even when their prefixes match.
+  if (!id || id.length > 256 || (agentName && agentName.length > 64)) return null;
   return {
-    id: id.slice(0, 256),
+    id,
     email: header(req, 'x-ozwell-user-email')?.slice(0, 256),
     name: header(req, 'x-ozwell-user-name')?.slice(0, 128),
-    agentName: header(req, 'x-ozwell-agent-name')?.slice(0, 64),
+    agentName,
   };
 }
 
@@ -58,7 +65,7 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
     }
     // Only meaningful once authenticated: the user headers are trusted from Ozwell.
     if (req.url.startsWith('/mcp') && !requesterOf(req)) {
-      return reply.code(400).send({ error: { reason: 'invalid_request', message: 'X-Ozwell-User-Id header is required' } });
+      return reply.code(400).send(invalidRequester);
     }
   });
 

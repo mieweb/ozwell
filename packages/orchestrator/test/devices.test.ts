@@ -90,6 +90,16 @@ describe('registered device pilot', () => {
     expect(message.result.tools.map((tool: { name: string }) => tool.name)).toEqual(['list_devices', 'device_status', 'acquire_device', 'renew_device', 'release_device', 'device_call']);
   });
 
+  it('rejects oversized identities on both the management API and device MCP endpoint', async () => {
+    const owner = 'u'.repeat(256), agent = 'a'.repeat(64);
+    expect((await api('GET', '/api/v1/devices', undefined, owner, agent)).code).toBe(200);
+    for (const [id, name] of [[owner + '1', agent], [owner, agent + '1']]) {
+      const invalid = { code: 400, data: { error: { reason: 'invalid_request' } } };
+      expect(await api('POST', '/api/v1/devices/enrollment', {}, id, name)).toMatchObject(invalid);
+      expect(await api('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, id, name)).toMatchObject(invalid);
+    }
+  });
+
   it('consumes enrollment credentials once and stores hashes, not the issued credential', async () => {
     const device = await enroll();
     const duplicate = await service.app.inject({ method: 'POST', url: '/device/v1/enroll', payload: { token: device.enrollmentToken, public_key: device.publicKey, name: 'again' } });
