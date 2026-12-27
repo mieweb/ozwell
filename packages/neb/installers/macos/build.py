@@ -17,8 +17,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 APP_ID = 'org.mieweb.ozwell.connect-neb'
 VERSION = '0.2.0'
-CLI_SHA256 = '440d809e213e958b71048690165f7f2d2609690e7f942a5f0de0e879b0b5b72f'
-LOCK_SHA256 = 'e586e9d0d27f4a09da0238cc87415cd9425a37a4caa4be37908ff1f793c4498c'
+CLI_SHA256 = 'a1879d5c382233adb5f3c53f25f95b829d16f17ca627ffe377a1ce2573f84ca8'
+LOCK_SHA256 = 'd80d7fba54b40e476c1a39a793e3dd6e53a1f1e490d3d26b2e58665ced75fc3e'
 NODE = '24.24.0'
 CUA = '0.38.0'
 NODE_SHA256 = 'da6b2823d4f2684b95e1073151cb21f7efa3ecacf03f0f0a7b179fc7f69cc0de'
@@ -104,6 +104,8 @@ def install_runtime(resources, helpers, cli, cache, temp):
         run('npm', 'ci', '--os=darwin', f'--cpu={cpu}', '--omit=dev', '--ignore-scripts',
             '--no-audit', '--no-fund', cwd=install)
         tree = install / 'node_modules'
+        if not (tree / '@openclaw' / f'fs-safe-darwin-{cpu}' / 'fs-safe-native.node').is_file():
+            raise ValueError(f'Missing native filesystem binding for {cpu}')
         if cpu == 'arm64':
             shutil.move(tree, modules)
         else:
@@ -126,8 +128,12 @@ def install_runtime(resources, helpers, cli, cache, temp):
 
 
 def sign(identity, path, entitlements=None):
-    args = ['codesign', '--force', '--sign', identity, '--options', 'runtime',
+    args = ['codesign', '--force', '--sign', identity,
             '--timestamp=none' if identity == '-' else '--timestamp']
+    # Local ad hoc signatures have no Team ID for Node to match to its addons.
+    # All release binaries and the app itself always use the hardened runtime.
+    if identity != '-' or path.name != 'node':
+        args.extend(['--options', 'runtime'])
     if entitlements:
         args.extend(['--entitlements', entitlements])
     run(*args, path)
@@ -164,6 +170,10 @@ def build_app(app, cli, cache, identity):
         sign(identity, helpers / 'node', entitlements)
         sign(identity, staged)
         check_app(staged)
+        run(helpers / 'node', '--input-type=module', '-e',
+            "import 'sharp'; import {getFsSafeNativeStatus} from '@openclaw/fs-safe';"
+            "if (!(await getFsSafeNativeStatus({probe:true})).loaded) throw Error('Missing native filesystem support');",
+            cwd=resources / 'neb')
         run('ditto', staged, app)
 
 

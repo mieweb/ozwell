@@ -16,6 +16,8 @@ The build uses Python 3.12+, Xcode command-line tools and Node.js 24 with npm on
 
 The builder signs Neb’s native dependencies and Node with the release identity. Node uses the hardened runtime with the JIT entitlement. The disk image carries the separately notarized Cua helper next to the app. Connect Neb validates its vendor signature and version before requesting a desktop session.
 
+For local testing, the default ad hoc build omits hardened runtime enforcement on the Node helper because an ad hoc signature has no Team ID to match against native modules. Use a Developer ID identity for distribution. The builder checks that the bundled Node can load the image and filesystem modules before copying the app to its destination.
+
 ## Build and notarize
 
 From the repository root, build the CLI archive for the matching revision or obtain that exact archive from the standalone release. Run `--verify-inputs` to check the CLI and lockfile offline. When either input changes, review the changes and update the corresponding SHA-256 digest in `build.py`. The standalone installer workflow checks both digests on Linux using the same CLI archive.

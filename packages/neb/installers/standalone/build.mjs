@@ -65,6 +65,8 @@ async function stageNeb(target, arch, stage, cli, npm) {
   runNpm(['ci', '--ignore-scripts', '--no-bin-links', '--omit=dev', '--include=optional', '--no-audit', '--no-fund',
     '--prefer-offline', '--libc=glibc', '--os=' + (win ? 'win32' : 'linux'), '--cpu=' + arch]);
   const modules = join(neb, 'node_modules');
+  const fsTarget = win ? 'win32-' + arch + '-msvc' : 'linux-' + arch + '-gnu';
+  await stat(join(modules, '@openclaw', 'fs-safe-' + fsTarget, 'fs-safe-native.node'));
   const pty = join(modules, 'node-pty');
   if (win) {
     for (const name of ['pty.node', 'conpty.node', 'conpty/conpty.dll']) {
