@@ -15,15 +15,27 @@ Run the service in the foreground, or use setup to install the Linux systemd ser
 Use device-admin for Neb enrollment and leases, and admin for virtual computers.
 Use --help with a command for its options. Use --version to print the package version.`;
 
+const installerUsage = `Usage: ozwell-orchestrator installers [parent-directory]
+Download and verify the pinned Neb installers, then print the release directory.
+The default parent directory is /opt/ozwell-orchestrator/installers.
+Use ./ before a directory name that starts with a dash.`;
+
 const [command, ...args] = process.argv.slice(2);
 try {
   if (['--help', '-h', 'help'].includes(command)) {
     console.log(usage);
   } else if (command === '--version') {
     console.log(pkg.version);
-  } else if (command === 'installers' && args.length <= 1) {
-    const { installDownloads } = await import('../dist/orchestrator/src/installer-release.js');
-    console.log(await installDownloads(args[0]));
+  } else if (command === 'installers') {
+    if (args.includes('--help') || args.includes('-h') || args[0] === 'help') {
+      console.log(installerUsage);
+    } else if (args.length > 1 || args[0]?.startsWith('-') || args[0] === '') {
+      console.error(installerUsage);
+      process.exitCode = 2;
+    } else {
+      const { installDownloads } = await import('../dist/orchestrator/src/installer-release.js');
+      console.log(await installDownloads(args[0]));
+    }
   } else if (command === 'setup') {
     const { runSetup } = await import('../dist/orchestrator/src/setup.js');
     await runSetup(args);

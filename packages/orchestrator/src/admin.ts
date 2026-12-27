@@ -54,6 +54,7 @@ const USAGE = `usage:
   admin create --user <id> [--email <email>] [--name <display name>] [--id <id>] [--wait] [--timeout <duration>] [--json]
   admin delete (--id <id>... | --user <id|email> | --all) [--yes] [--json]
   admin update (--id <id>... | --user <id|email> | --all) [--parallel <n>] [--timeout <duration>] [--force] [--json]
+All commands accept --operator <name> or --operator=<name> once before -- to identify the operator in the audit log.
 durations: 90s, 15m, 1h, 500ms (a bare number is seconds)`;
 
 /** "15m", "90s", "500ms", "1h", or bare seconds. */
@@ -398,7 +399,17 @@ export async function runAdmin(argv: string[], deps: AdminDeps): Promise<number>
 
 /** The CLI: bin/admin calls this after preparing the environment and loading telemetry.ts. */
 export async function main(argv = process.argv.slice(2)) {
-  if (['help', '--help', '-h'].includes(argv[0])) {
+  const { takeOperator, resolveOperator } = await import('./admin-env.ts');
+  let parsed: ReturnType<typeof takeOperator>;
+  try {
+    parsed = takeOperator(argv);
+  } catch (error) {
+    process.stderr.write(`admin: ${(error as Error).message}\n${USAGE}\n`);
+    process.exitCode = 2;
+    return;
+  }
+  const { argv: args, operator: flag } = parsed;
+  if (['help', '--help', '-h'].includes(args[0])) {
     console.log(USAGE);
     return;
   }
@@ -407,9 +418,7 @@ export async function main(argv = process.argv.slice(2)) {
   const { providerFromUri } = await import('./providers/index.ts');
   const { instrumentProvider } = await import('./instrument-provider.ts');
   const { shutdownTelemetry } = await import('./telemetry.ts');
-  const { takeOperator, resolveOperator } = await import('./admin-env.ts');
   const env = process.env;
-  const { argv: args, operator: flag } = takeOperator(argv);
   const exit = async (code: number) => { await shutdownTelemetry(); process.exit(code); };
   if (!env.PROVIDER_URI) {
     process.stderr.write('admin: PROVIDER_URI is required (it uses the orchestrator\'s configuration; see orchestrator/README.md)\n');
