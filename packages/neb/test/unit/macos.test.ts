@@ -76,11 +76,11 @@ describe('macOS logical display and screenshot coordinates', () => {
     expect(screenshot.entry.nativeSize).toEqual({ width: 100, height: 50 });
     expect(screenshot.entry.scale).toBe(0.5);
     await desktop.pointerAction({ action: 'click', x: 100, y: 50, screenshot_id: screenshot.entry.id });
-    expect(client.click).toHaveBeenCalledWith(50, 25, 'left', 1);
+    expect(client.click).toHaveBeenCalledWith(50, 25, 'left', 1, expect.any(Function));
     await desktop.pointerAction({ action: 'click', x: 1, y: 1, screenshot_id: screenshot.entry.id });
-    expect(client.click).toHaveBeenLastCalledWith(0.5, 0.5, 'left', 1);
+    expect(client.click).toHaveBeenLastCalledWith(0.5, 0.5, 'left', 1, expect.any(Function));
     await desktop.pointerAction({ action: 'click', x: 199, y: 99, screenshot_id: screenshot.entry.id });
-    expect(client.click).toHaveBeenLastCalledWith(99.5, 49.5, 'left', 1);
+    expect(client.click).toHaveBeenLastCalledWith(99.5, 49.5, 'left', 1, expect.any(Function));
     expect((await desktop.displays())[0].scale).toBe(2);
   });
 
@@ -92,7 +92,7 @@ describe('macOS logical display and screenshot coordinates', () => {
     expect(screenshot.entry.nativeSize).toEqual({ width: 40, height: 20 });
     expect(screenshot.entry.imageSize).toEqual({ width: 40, height: 20 });
     await desktop.pointerAction({ action: 'move', x: 20, y: 10, screenshot_id: screenshot.entry.id });
-    expect(client.move).toHaveBeenCalledWith(30, 15);
+    expect(client.move).toHaveBeenCalledWith(30, 15, expect.any(Function));
   });
 
   it('rejects stale display geometry and moved window targets before delivering input', async () => {
@@ -322,7 +322,7 @@ describe('macOS native actions', () => {
 
     await desktop.pointerAction({ action: 'click', x: 6, y: 6 });
     expect(client.start).toHaveBeenCalledTimes(2);
-    expect(client.click).toHaveBeenNthCalledWith(2, 6, 6, 'left', 1);
+    expect(client.click).toHaveBeenNthCalledWith(2, 6, 6, 'left', 1, expect.any(Function));
     expect(desktop.status().display).toMatchObject({ connected: true, error: null });
     expect(desktop.status().features.input.available).toBe(true);
   });

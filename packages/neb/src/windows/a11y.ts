@@ -18,14 +18,14 @@ export function windowsRole(role: string): string {
   const name = role.replace(/^ControlType[.:_]?/i, '').replace(/ControlType$/i, '').replace(/[\s_-]/g, '').toLowerCase();
   return ROLES[name] ?? role.replace(/([a-z])([A-Z])/g, '$1_$2').replace(/\s+/g, '_').toLowerCase();
 }
-interface ElementRef { pid: number; windowId: bigint; snapshot?: string; token?: string; actions: string[] }
+interface ElementRef { pid: number; windowId: bigint; nativeSnapshotId?: string; token?: string; actions: string[] }
 interface Snapshot { id: string; created: number; epoch: number; elements: Map<string, ElementRef> }
 
 /** UIA discovery and exact-token press. Refusals never activate a window or fall back to pixels. */
 export class WindowsA11y implements AccessibilityBackend {
   private sequence = 0;
   private snapshots: Snapshot[] = [];
-  private latest = new Map<bigint, string | undefined>();
+  private latest = new Map<bigint, string>();
   constructor(private readonly mode: 'auto' | 'on' | 'off', private readonly log: Logger, private readonly desktop: WindowsDesktop) {}
 
   async capability() {
@@ -71,14 +71,15 @@ export class WindowsA11y implements AccessibilityBackend {
         }
         if (state.pid !== window.pid || state.windowId !== window.windowId) throw new ApiError('target_unavailable', 'Cua returned UI Automation data for a different window');
         if (state.degraded && !state.elements?.length) throw unsupported('a11y', state.degradedReason ?? 'Windows accessibility observation is unavailable');
-        this.latest.set(window.windowId, state.snapshotId);
+        // The driver can reuse its snapshot ID across distinct observations.
+        this.latest.set(window.windowId, snapshot.id);
         const elements = (state.elements ?? []).filter(element => element.depth <= maxDepth).slice(0, maxNodes - nodes.length);
         truncated ||= !!state.truncated || state.elementsComplete === false || (state.elements?.length ?? 0) > elements.length;
         const idFor = (index: bigint) => `${snapshot.id}.${window.windowId.toString(16)}.${index}`;
         const present = new Set(elements.map(element => element.elementIndex));
         for (const element of elements) {
           const id = idFor(element.elementIndex), actions = this.actions(element);
-          snapshot.elements.set(id, { pid: window.pid, windowId: window.windowId, snapshot: state.snapshotId, token: element.elementToken, actions });
+          snapshot.elements.set(id, { pid: window.pid, windowId: window.windowId, nativeSnapshotId: state.snapshotId, token: element.elementToken, actions });
           nodes.push({ element_id: id, parent_id: element.parentIndex !== undefined && present.has(element.parentIndex) ? idFor(element.parentIndex) : null,
             depth: element.depth, role: windowsRole(element.role), native_role: element.role, name: element.label ?? '', value: element.value ?? null, description: element.valueDescription ?? '',
             bounds: element.frame ? { x: element.frame.x, y: element.frame.y, width: element.frame.w, height: element.frame.h } : null,
@@ -106,14 +107,19 @@ export class WindowsA11y implements AccessibilityBackend {
       if (!snapshot || Date.now() - snapshot.created > 120_000 || snapshot.epoch !== this.desktop.sessionEpoch) throw new ApiError('stale_snapshot', 'Windows accessibility snapshot expired or its session changed; fetch the tree again');
       const element = snapshot.elements.get(elementId);
       if (!element) throw new ApiError('target_unavailable', 'element does not belong to this snapshot');
-      if (!element.snapshot || this.latest.get(element.windowId) !== element.snapshot) throw new ApiError('stale_snapshot', 'Windows native snapshot was superseded; fetch the tree again');
-      if (action !== 'press' || !element.actions.includes('press') || !element.token) throw unsupported('a11y', `Windows element does not support action "${action}"; token-based press is supported where exposed`);
+      const { pid, windowId, nativeSnapshotId, token } = element;
+      if (!nativeSnapshotId || this.latest.get(windowId) !== snapshot.id) throw new ApiError('stale_snapshot', 'Windows accessibility snapshot was superseded; fetch the tree again');
+      if (action !== 'press' || !element.actions.includes('press') || !token) throw unsupported('a11y', `Windows element does not support action "${action}"; token-based press is supported where exposed`);
       const guard = { epoch: snapshot.epoch, stale: 'stale_snapshot' } as const;
-      const window = await this.desktop.nativeWindow(element.windowId, guard);
-      if (window.pid !== element.pid) throw new ApiError('stale_snapshot', 'the owning Windows process changed');
-      try { await this.desktop.dispatch(client => client.pressElement(element.pid, element.windowId, element.token!, element.snapshot!), guard); }
-      finally { this.latest.delete(element.windowId); }
-      this.log.debug({ window: String(element.windowId), snapshot: snapshotId }, 'Windows UIA press delivered');
+      const window = await this.desktop.nativeWindow(windowId, guard);
+      if (window.pid !== pid) throw new ApiError('stale_snapshot', 'the owning Windows process changed');
+      await this.desktop.dispatch(client => {
+        if (this.latest.get(windowId) !== snapshot.id) throw new ApiError('stale_snapshot', 'Windows accessibility snapshot expired before dispatch; fetch the tree again');
+        // Consume before dispatch. Losing the acknowledgement does not undo a press.
+        this.latest.delete(windowId);
+        return client.pressElement(pid, windowId, token, nativeSnapshotId);
+      }, guard);
+      this.log.debug({ window: String(windowId), snapshot: snapshotId }, 'Windows UIA press delivered');
       return { ok: true, action: 'press' };
     });
   }

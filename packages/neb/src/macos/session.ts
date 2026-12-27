@@ -5,7 +5,7 @@ import type { DesktopSessionStatus } from '../session.js';
 
 type RecordValue = Record<string, unknown>;
 const record = (value: unknown): RecordValue | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : undefined;
-export type MacSessionProbe = () => Promise<DesktopSessionStatus>;
+export type MacSessionProbe = (options?: { fresh?: boolean }) => Promise<DesktopSessionStatus>;
 export type MacSessionRunner = (file: string, args: string[], input?: string) => Promise<string>;
 
 /** No shell, consent prompt, window capture, login, or session switching. */
@@ -56,7 +56,7 @@ export function createMacSessionProbe(options: { run?: MacSessionRunner; platfor
   const identity = { uid, name: options.name ?? userInfo().username, generation: options.generation ?? randomUUID() };
   const runner = options.run ?? run;
   let pending: Promise<DesktopSessionStatus> | undefined;
-  return () => {
+  const sample = () => {
     if (pending) return pending;
     pending = (async (): Promise<DesktopSessionStatus> => {
       if ((options.platform ?? process.platform) !== 'darwin' || uid < 0)
@@ -71,4 +71,7 @@ export function createMacSessionProbe(options: { run?: MacSessionRunner; platfor
     })().finally(() => { pending = undefined; });
     return pending;
   };
+  // A poll in progress may already have sampled the console before an SDK
+  // wait. Keep probes serialized and sample again for dispatch and readback.
+  return ({ fresh } = {}) => fresh && pending ? pending.then(sample) : sample();
 }

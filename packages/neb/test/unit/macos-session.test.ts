@@ -65,6 +65,26 @@ describe('macOS graphical session evidence', () => {
     expect(runner).toHaveBeenCalledTimes(4);
   });
 
+  it('does not authorize a dispatch from a poll that sampled the console before it locked', async () => {
+    let finish!: (value: string) => void;
+    let reads = 0;
+    const runner = vi.fn(async (file: string, _args: string[], input?: string) => {
+      if (file.endsWith('ioreg')) {
+        if (++reads === 1) return new Promise<string>(resolve => { finish = resolve; });
+        return 'locked';
+      }
+      return JSON.stringify(registry(own, input === 'locked'));
+    });
+    const probe = createMacSessionProbe({ run: runner, platform: 'darwin', ...identity });
+    const poll = probe(), dispatch = probe({ fresh: true }), readback = probe({ fresh: true });
+    expect(reads).toBe(1);
+    finish('unlocked');
+    await expect(poll).resolves.toMatchObject({ state: 'available' });
+    await expect(dispatch).resolves.toMatchObject({ state: 'locked' });
+    await expect(readback).resolves.toMatchObject({ state: 'locked' });
+    expect(reads).toBe(2);
+  });
+
   it('returns stable unknown status on subprocess errors, invalid JSON and unsupported platforms', async () => {
     const run = vi.fn(async () => { throw new Error('private subprocess output must not leak'); });
     const probe = createMacSessionProbe({ run, platform: 'darwin', ...identity });

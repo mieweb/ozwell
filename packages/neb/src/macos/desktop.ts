@@ -8,7 +8,7 @@ import { ScreenshotRegistry, checkScreenshotWindow, fitSize, resolvePoint, scree
 import { CONTENT_TYPES } from '../image.js';
 import { ApiError, unsupported } from '../errors.js';
 import { EventBus, Presence, type Principal } from '../presence/index.js';
-import { CuaConnectionError, createCuaClient, type CuaClient, type WindowInfo as CuaWindowInfo } from './driver.js';
+import { CuaConnectionError, createCuaClient, type CuaClient, type DispatchGuard, type WindowInfo as CuaWindowInfo } from './driver.js';
 import type { DesktopSessionStatus } from '../session.js';
 import { createMacSessionProbe, type MacSessionProbe } from './session.js';
 
@@ -91,7 +91,7 @@ export class MacDesktop implements DesktopBackend {
   }
 
   /** Share one SDK instance and one input queue with the AX adapter. */
-  async nativeCall<T>(operation: (client: CuaClient) => Promise<T>, expectedSessionEpoch?: number): Promise<T> {
+  async nativeCall<T>(operation: (client: CuaClient, guard: DispatchGuard) => Promise<T>, expectedSessionEpoch?: number): Promise<T> {
     await this.requireDesktop();
     if (expectedSessionEpoch !== undefined && expectedSessionEpoch !== this.sessionEpoch)
       throw new ApiError('stale_snapshot', 'The macOS console session changed before input dispatch; inspect current state before retrying', { feature: 'desktop' });
@@ -105,11 +105,14 @@ export class MacDesktop implements DesktopBackend {
         if (sessionEpoch !== this.sessionEpoch)
           throw new ApiError('target_unavailable', 'The macOS console session changed while starting Cua Driver; no operation was sent', { feature: 'desktop' });
       }
-      const result = await operation(this.driver);
+      const checkPinnedSession = async () => {
+        await this.requireDesktop();
+        if (sessionEpoch !== this.sessionEpoch) throw new ApiError('target_unavailable', 'The macOS console session changed during the native call; inspect current state before retrying', { feature: 'desktop' });
+      };
+      const result = await operation(this.driver, checkPinnedSession);
       // Discard screenshots/AX/clipboard observations if the console changed
       // during the call. Never replay a call whose completion could be unknown.
-      await this.requireDesktop();
-      if (sessionEpoch !== this.sessionEpoch) throw new ApiError('target_unavailable', 'The macOS console session changed during the native call; inspect current state before retrying', { feature: 'desktop' });
+      await checkPinnedSession();
       this.connected = true;
       this.lastError = null;
       return result;
@@ -139,10 +142,10 @@ export class MacDesktop implements DesktopBackend {
     this.permission = { accessibility: false, screenRecording: false };
   }
 
-  private async readSession(): Promise<DesktopSessionStatus> {
+  private async readSession(fresh = false): Promise<DesktopSessionStatus> {
     if (this.stopped) return { ...this.session, state: 'unavailable', reason: 'macOS desktop stopped' };
     let next: DesktopSessionStatus;
-    try { next = await this.probeSession(); }
+    try { next = await this.probeSession({ fresh }); }
     catch { next = { ...this.session, state: 'unknown', reason: 'Unable to determine the daemon user’s macOS console session' }; }
     if (next.session_id !== this.session.session_id || next.session_generation !== this.session.session_generation || next.state !== this.session.state) {
       this.invalidateSession();
@@ -152,7 +155,7 @@ export class MacDesktop implements DesktopBackend {
   }
 
   private async requireDesktop() {
-    const session = await this.readSession();
+    const session = await this.readSession(true);
     if (this.stopped || session.state !== 'available') throw new ApiError('target_unavailable', session.reason ?? `The macOS desktop is ${session.state}`, { feature: 'desktop' });
   }
 
@@ -409,12 +412,12 @@ export class MacDesktop implements DesktopBackend {
       switch (request.action) {
         case 'move':
           if (!target) throw new ApiError('invalid_request', 'move requires x and y');
-          await this.nativeCall((client) => client.move(target.x, target.y), sessionEpoch);
+          await this.nativeCall((client, guard) => client.move(target.x, target.y, guard), sessionEpoch);
           break;
         case 'click': {
           const point = target ?? before;
           if (point.x < 0 || point.y < 0 || point.x >= this.geometry.width || point.y >= this.geometry.height) throw new ApiError('invalid_request', 'cursor is outside the primary display; provide x and y');
-          await this.nativeCall((client) => client.click(point.x, point.y, button, request.count ?? 1), sessionEpoch);
+          await this.nativeCall((client, guard) => client.click(point.x, point.y, button, request.count ?? 1, guard), sessionEpoch);
           break;
         }
         case 'scroll': {
@@ -423,7 +426,7 @@ export class MacDesktop implements DesktopBackend {
           if (Math.abs(dx) + Math.abs(dy) > 200) throw new ApiError('limit_exceeded', 'scroll amount too large');
           const point = target ?? before;
           if (point.x < 0 || point.y < 0 || point.x >= this.geometry.width || point.y >= this.geometry.height) throw new ApiError('invalid_request', 'cursor is outside the primary display; provide x and y');
-          await this.nativeCall((client) => client.scroll(point.x, point.y, dx, dy), sessionEpoch);
+          await this.nativeCall((client, guard) => client.scroll(point.x, point.y, dx, dy, guard), sessionEpoch);
           break;
         }
         default: throw new ApiError('invalid_request', `unknown pointer action: ${request.action}`);

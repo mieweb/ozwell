@@ -24,6 +24,7 @@ export interface CuaCapture {
 }
 export interface CuaPermissions { accessibility: boolean; screenRecording: boolean }
 export type CuaButton = 'left' | 'right' | 'middle';
+export type DispatchGuard = () => Promise<void>;
 export type CuaWindowOptions = Pick<GetWindowStateInput, 'maxElements' | 'maxDepth'>;
 
 /** All coordinates crossing this boundary are macOS logical points, except image sizes. */
@@ -35,9 +36,11 @@ export interface CuaClient {
   capture(): Promise<CuaCapture>;
   windows(): Promise<WindowInfo[]>;
   cursor(): Promise<{ x: number; y: number }>;
-  click(x: number, y: number, button?: CuaButton, count?: number): Promise<void>;
-  move(x: number, y: number): Promise<void>;
-  scroll(x: number, y: number, dx: number, dy: number): Promise<void>;
+  // Pointer operations await coordinate conversion or a prior scroll axis.
+  // Verify the calling desktop's pinned login again at each native dispatch.
+  click(x: number, y: number, button: CuaButton, count: number, guard: DispatchGuard): Promise<void>;
+  move(x: number, y: number, guard: DispatchGuard): Promise<void>;
+  scroll(x: number, y: number, dx: number, dy: number, guard: DispatchGuard): Promise<void>;
   type(text: string): Promise<void>;
   press(key: string, modifiers?: string[]): Promise<void>;
   hotkey(keys: string[]): Promise<void>;
@@ -293,8 +296,9 @@ export class SdkCuaClient implements CuaClient {
     return { x: x * screen.scale, y: y * screen.scale };
   }
 
-  async click(x: number, y: number, button: CuaButton = 'left', count = 1): Promise<void> {
+  async click(x: number, y: number, button: CuaButton, count: number, guard: DispatchGuard): Promise<void> {
     const point = await this.pixels(x, y);
+    await guard();
     await this.invoke('input', async (driver, sdk) => {
       const result = await driver.click({
         target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }),
@@ -306,12 +310,13 @@ export class SdkCuaClient implements CuaClient {
     });
   }
 
-  async move(x: number, y: number): Promise<void> {
+  async move(x: number, y: number, guard: DispatchGuard): Promise<void> {
     const point = await this.pixels(x, y);
+    await guard();
     await this.desktopTool('move_cursor', point);
   }
 
-  async scroll(x: number, y: number, dx: number, dy: number): Promise<void> {
+  async scroll(x: number, y: number, dx: number, dy: number, guard: DispatchGuard): Promise<void> {
     if (![dx, dy].every(value => Number.isFinite(value) && Math.abs(value) <= 50)) {
       throw new ApiError('invalid_request', 'Native macOS scroll supports at most 50 lines per axis per request', { feature: 'input' });
     }
@@ -320,6 +325,7 @@ export class SdkCuaClient implements CuaClient {
       if (value === 0) continue;
       // The native tool accepts whole wheel notches, with one as its minimum.
       const amount = Math.ceil(Math.abs(value));
+      await guard();
       await this.desktopTool('scroll', { ...point, direction: value < 0 ? negative : positive, by: 'line', amount });
     }
   }

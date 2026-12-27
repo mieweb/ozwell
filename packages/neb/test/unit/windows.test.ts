@@ -344,6 +344,50 @@ describe('Windows native desktop', () => {
 });
 
 describe('Windows UI Automation snapshots', () => {
+  it.each(['successful', 'uncertain'])('keeps %s presses consumed when the driver reuses its snapshot ID', async outcome => {
+    const { desktop, client, window } = await fixture();
+    const a11y = new WindowsA11y('auto', log, desktop);
+    const first = await a11y.tree();
+    const pressFirst = () => a11y.act(first.snapshot_id, first.nodes[1].element_id, 'press');
+    if (outcome === 'uncertain') {
+      // A missing acknowledgement need not disconnect the driver or change the login.
+      client.pressElement.mockRejectedValueOnce(new ApiError('internal', 'missing action acknowledgement'));
+      await expect(pressFirst()).rejects.toThrow('missing action acknowledgement');
+    } else await expect(pressFirst()).resolves.toMatchObject({ ok: true });
+
+    const next = await a11y.tree(); // The fixture returns the same native ID and token.
+    expect(next.snapshot_id).not.toBe(first.snapshot_id);
+    await expect(pressFirst()).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    expect(client.pressElement).toHaveBeenCalledTimes(1);
+    await expect(a11y.act(next.snapshot_id, next.nodes[1].element_id, 'press')).resolves.toMatchObject({ ok: true });
+    expect(client.pressElement).toHaveBeenCalledTimes(2);
+    expect(client.pressElement).toHaveBeenLastCalledWith(100, window.windowId, 'native-token', 'native1');
+  });
+
+  it('rejects a superseded snapshot and allows only one concurrent press on its replacement', async () => {
+    const { desktop, client } = await fixture();
+    const a11y = new WindowsA11y('auto', log, desktop);
+    const old = await a11y.tree();
+    const current = await a11y.tree();
+    await expect(a11y.act(old.snapshot_id, old.nodes[1].element_id, 'press')).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    const press = () => a11y.act(current.snapshot_id, current.nodes[1].element_id, 'press');
+    const results = await Promise.allSettled([press(), press()]);
+    expect(results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: 'fulfilled', value: { ok: true, action: 'press' } }),
+      expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ reason: 'stale_snapshot' }) }),
+    ]));
+    expect(client.pressElement).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a handle invalidated while the native window lookup is pending', async () => {
+    const { desktop, client, window } = await fixture();
+    const a11y = new WindowsA11y('auto', log, desktop);
+    const tree = await a11y.tree();
+    client.windows.mockImplementationOnce(async () => { await a11y.close(); return [window]; });
+    await expect(a11y.act(tree.snapshot_id, tree.nodes[1].element_id, 'press')).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    expect(client.pressElement).not.toHaveBeenCalled();
+  });
+
   it.each(['window lookup', 'final probe'])('rejects an old token if the session changes during the %s', async step => {
     const { desktop, client, session, probe, window } = await fixture();
     const a11y = new WindowsA11y('auto', log, desktop);
