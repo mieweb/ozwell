@@ -106,6 +106,34 @@ describe('real connector to orchestrator to computer MCP', () => {
     expect(f.promptEnrollmentKey).toHaveBeenCalledTimes(1);
   });
 
+  it('drains the receipt limit, delivers earlier work and automatically reconnects without replay', async () => {
+    const f = await fixture([]);
+    const runtime = f.options.runtime;
+    const prior = f.server.hub.status('owner', f.id).connection_id;
+    for (let i = 0; i < 2046; i++) {
+      await runtime.broker.handle({ type: 'request', action: 'call', id: String(i), caller_id: 'fixture', name: 'get_session', arguments: {} }, async () => true);
+    }
+    let finish!: (result: unknown) => void;
+    const call = vi.spyOn(runtime, 'call').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ receipt: 'last' });
+    const request = () => f.server.hub.request('owner', f.id, { action: 'call', caller_id: 'owner/a', name: 'get_session', arguments: {} });
+    const first = request();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1));
+    await expect(request()).resolves.toEqual({ receipt: 'last' });
+    await expect(request()).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(f.server.hub.status('owner', f.id).connection_id).toBe(prior);
+    finish({ receipt: 'first' });
+    await expect(first).resolves.toEqual({ receipt: 'first' });
+    await vi.waitFor(async () => {
+      const device = f.server.hub.status('owner', f.id);
+      expect(device.online).toBe(true);
+      expect(device.connection_id).not.toBe(prior);
+      await expect(request()).resolves.toHaveProperty('content');
+    }, { timeout: 4000 });
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(runtime.broker.draining).toBe(false);
+  });
+
   it('reopens the same launcher with a spent key and rejects a different pairing without changing the identity', async () => {
     const f = await fixture([], 'link');
     const saved = await readFile(f.options.stateFile, 'utf8');

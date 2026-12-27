@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeviceBroker } from '../../src/device/broker.js';
-import type { DesktopLease, DeviceRequest } from '../../src/device/protocol.js';
+import { MAX_FRAME_BYTES, type DesktopLease, type DeviceRequest } from '../../src/device/protocol.js';
 import { reconcileDevice } from '../../src/device/reconcile.js';
 import { desktopSession, requireDesktop, sessionInfo } from '../../src/device/session-info.js';
 import { defaults } from '../../src/config.js';
@@ -11,10 +11,10 @@ import { allowsTool } from '../../src/neb/assets.js';
 
 const directories: string[] = [];
 afterEach(async () => { vi.useRealTimers(); await Promise.all(directories.splice(0).map((p) => rm(p, { recursive: true, force: true }))); });
-async function fixture(available = async () => {}, shell = true, files = shell, permitted: (name: string) => boolean = () => true) {
+async function fixture(available = async () => {}, shell = true, files = shell, permitted: (name: string) => boolean = () => true, limits?: { count: number; bytes: number }) {
   const dir = await mkdtemp(join(tmpdir(), 'ozwell-broker-')); directories.push(dir);
   const path = join(dir, 'lease.json');
-  const broker = new DeviceBroker(path, available, () => shell, () => files, permitted); await broker.start();
+  const broker = new DeviceBroker(path, available, () => shell, () => files, permitted, undefined, limits); await broker.start();
   const execute = vi.fn(async () => ({ ok: true }));
   const send = (request: Omit<DeviceRequest, 'type'>) => broker.handle({ type: 'request', ...request } as DeviceRequest, execute);
   const acquire = (owner: string, id = owner) => send({ id, action: 'acquire', caller_id: owner, ttl_ms: 1000 } as any) as Promise<DesktopLease>;
@@ -94,6 +94,55 @@ describe('local device resource broker', () => {
     finish({ ok: true });
     await expect(first).resolves.toEqual({ ok: true }); await second;
     expect((await f.acquire('b', 'after-complete')).owner).toBe('b');
+  });
+
+  it('counts UTF-8 result bytes, replays cached outcomes during drain and resets on disconnect', async () => {
+    const result = '🌕'.repeat(8);
+    const bytes = MAX_FRAME_BYTES + Buffer.byteLength(JSON.stringify({ result })) - 1;
+    const { broker } = await fixture(undefined, true, true, undefined, { count: 10, bytes });
+    const request = { type: 'request', id: 'work', action: 'call', caller_id: 'a', name: 'get_session', arguments: {} } as const;
+    const execute = vi.fn(async () => result);
+    await expect(broker.handle(request, execute)).resolves.toBe(result);
+    expect(broker.draining).toBe(true);
+    await expect(broker.handle(request, execute)).resolves.toBe(result);
+    await expect(broker.handle({ ...request, id: 'new' }, execute)).rejects.toMatchObject({ reason: 'limit_exceeded' });
+    expect(execute).toHaveBeenCalledTimes(1);
+    await broker.disconnect();
+    expect(broker.draining).toBe(false);
+    const failed = vi.fn(async () => { throw new Error('example failure'.repeat(10)); });
+    await expect(broker.handle(request, failed)).rejects.toThrow('example failure');
+    expect(broker.draining).toBe(true);
+    await expect(broker.handle(request, failed)).rejects.toThrow('example failure');
+    expect(failed).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds concurrent settlements without dropping waiters or replaying an overflowed operation', async () => {
+    const { broker } = await fixture(undefined, true, true, undefined, { count: 10, bytes: 64 });
+    const request = { type: 'request', id: 'work', action: 'call', caller_id: 'a', name: 'run_command', arguments: {} } as const;
+    let finish!: (value: string) => void;
+    const execute = vi.fn(() => new Promise<string>(resolve => { finish = resolve; }));
+    const first = broker.handle(request, execute), duplicate = broker.handle(request, execute);
+    const result = 'x'.repeat(32);
+    await broker.handle({ ...request, id: 'other' }, async () => result);
+    expect(broker.draining).toBe(true);
+    finish(result);
+    await expect(Promise.all([first, duplicate])).resolves.toEqual([result, result]);
+    await expect(broker.handle(request, execute)).rejects.toThrow('reconcile');
+    await expect(broker.handle({ ...request, caller_id: 'b' }, execute)).rejects.toMatchObject({ reason: 'invalid_request' });
+    await expect(broker.handle({ ...request, id: 'other' }, execute)).resolves.toBe(result);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores late settlements from a disconnected generation with a reused id', async () => {
+    const { broker } = await fixture(undefined, true, true, undefined, { count: 10, bytes: MAX_FRAME_BYTES + 128 });
+    const request = { type: 'request', id: 'work', action: 'call', caller_id: 'a', name: 'get_session', arguments: {} } as const;
+    let finish!: (value: string) => void;
+    const old = broker.handle(request, () => new Promise<string>(resolve => { finish = resolve; }));
+    await broker.disconnect();
+    await broker.handle(request, async () => 'new');
+    finish('old'.repeat(128)); await old;
+    expect(broker.draining).toBe(false);
+    await expect(broker.handle(request, vi.fn())).resolves.toBe('new');
   });
 
   it('preserves uncertain work across repeated restarts and never resurrects leases', async () => {

@@ -8,7 +8,7 @@ import { buildDeviceServer, type DeviceServer } from '../src/device-server.ts';
 import { DeviceStore } from '../src/device-store.ts';
 import { deviceDatabasePath } from '../src/device-config.ts';
 import { deviceAdmin } from '../src/device-admin.ts';
-import { deviceHelloPayload, type ComputerDeviceStatus, type DeviceRequest } from '../../neb/src/device/protocol.ts';
+import { deviceHelloPayload, MAX_FRAME_BYTES, type ComputerDeviceStatus, type DeviceRequest } from '../../neb/src/device/protocol.ts';
 
 const token = 'test-orchestrator-secret';
 const pair = () => {
@@ -128,6 +128,18 @@ describe('registered device pilot', () => {
     expect(forged.code).toBe(400);
     expect(connector.calls).toHaveLength(1);
     expect((await api('POST', `/api/v1/devices/${device.device_id}/call`, { name: 'unadvertised' })).code).toBe(422);
+  });
+
+  it('rejects a routed frame that outgrows the channel limit before dispatch and keeps the connection usable', async () => {
+    const device = await enroll();
+    const connector = await connect(device);
+    const url = `/api/v1/devices/${device.device_id}/call`;
+    const payload = { name: 'run_command', arguments: { command: 'é'.repeat((MAX_FRAME_BYTES - 200) / 2) } };
+    expect(Buffer.byteLength(JSON.stringify(payload))).toBeLessThan(MAX_FRAME_BYTES);
+    // The caller label alone expands to 192 bytes when routed.
+    expect(await api('POST', url, payload, 'alice', '/'.repeat(64))).toMatchObject({ code: 413, data: { error: { reason: 'limit_exceeded' } } });
+    expect((await api('POST', url, { name: 'get_session' })).code).toBe(200);
+    expect(connector.calls).toMatchObject([{ name: 'get_session' }]);
   });
 
   it('forwards lease operations and fenced desktop calls without fabricating ownership', async () => {

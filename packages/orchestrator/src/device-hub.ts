@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, verify } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import { z } from 'zod';
-import { DEVICE_PROTOCOL, HEARTBEAT_MS, deviceHelloPayload } from '../../neb/src/device/protocol.ts';
+import { DEVICE_PROTOCOL, HEARTBEAT_MS, MAX_FRAME_BYTES, deviceHelloPayload } from '../../neb/src/device/protocol.ts';
 import type { ComputerDeviceStatus, DeviceRequest, DeviceResult } from '../../neb/src/device/protocol.ts';
 import { DeviceError, DeviceStore, type DeviceRecord } from './device-store.ts';
 
@@ -29,6 +29,7 @@ interface Channel {
   connectionId: string;
   pending: Map<string, Pending>;
   status?: ComputerDeviceStatus;
+  draining?: boolean;
 }
 type RequestBody = DeviceRequest extends infer T ? T extends DeviceRequest ? Omit<T, 'type' | 'id'> : never : never;
 
@@ -113,6 +114,7 @@ export class DeviceHub {
           const pending = channel.pending.get(result.id);
           if (!pending) return; // late/duplicate receipts cannot complete a newer request
           if (result.error && (typeof result.error.reason !== 'string' || typeof result.error.message !== 'string')) throw new Error('invalid error');
+          if (result.draining === true) channel.draining = true;
           channel.pending.delete(result.id); clearTimeout(pending.timer);
           if (result.error) pending.reject(new DeviceError(result.error.reason, result.error.message,
             ({ permission_denied: 403, invalid_request: 400, feature_unsupported: 422, target_unavailable: 503, limit_exceeded: 429 } as Record<string, number>)[result.error.reason] ?? 409));
@@ -139,10 +141,14 @@ export class DeviceHub {
     if (device.revoked_at !== null) throw new DeviceError('permission_denied', 'device registration is revoked', 403);
     const channel = this.channels.get(id);
     if (!channel || channel.socket.readyState !== 1) throw new DeviceError('target_unavailable', 'device is offline', 503);
+    if (channel.draining) throw new DeviceError('target_unavailable', 'device is reconnecting', 503);
     if (!channel.status) throw new DeviceError('target_unavailable', 'waiting for device inventory', 503);
     if (body.action === 'call' && !channel.status.tools.includes(body.name)) throw new DeviceError('feature_unsupported', 'tool is not advertised by this device', 422);
     if (channel.pending.size >= 64) throw new DeviceError('rate_limited', 'device request queue is full', 429);
     const requestId = randomUUID();
+    const frame = JSON.stringify({ ...body, type: 'request', id: requestId });
+    if (Buffer.byteLength(frame) > MAX_FRAME_BYTES)
+      throw new DeviceError('limit_exceeded', 'Routed device request exceeds the channel frame limit', 413);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         channel.pending.delete(requestId);
@@ -150,7 +156,7 @@ export class DeviceHub {
       }, this.requestTimeoutMs);
       timer.unref();
       channel.pending.set(requestId, { resolve, reject, timer });
-      channel.socket.send(JSON.stringify({ ...body, type: 'request', id: requestId }), error => {
+      channel.socket.send(frame, error => {
         if (!error) return;
         const pending = channel.pending.get(requestId);
         if (pending) { channel.pending.delete(requestId); clearTimeout(timer); pending.reject(new DeviceError('completion_unknown', 'device send failed; delivery is uncertain', 409)); }

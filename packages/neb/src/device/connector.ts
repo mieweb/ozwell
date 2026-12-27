@@ -6,7 +6,7 @@ import { dirname } from 'node:path';
 import WebSocket from 'ws';
 import { toApiError } from '../errors.js';
 import { DeviceBroker } from './broker.js';
-import { DEVICE_PROTOCOL, HEARTBEAT_MS, MAX_FRAME_BYTES, deviceHelloPayload, type ComputerDeviceStatus, type OrchestratorFrame } from './protocol.js';
+import { DEVICE_PROTOCOL, HEARTBEAT_MS, MAX_FRAME_BYTES, deviceHelloPayload, type ComputerDeviceStatus, type DeviceRequest, type DeviceResult, type OrchestratorFrame } from './protocol.js';
 
 interface Identity { origin: string; private_key: string; public_key: string; device_id?: string; connect_url?: string; pairing_key_digest?: string }
 export interface ConnectorRuntime {
@@ -116,18 +116,19 @@ export class DeviceConnector {
     endpoint.searchParams.set('device_id', this.identity.device_id!);
     const socket = this.socket = new WebSocket(endpoint, { maxPayload: MAX_FRAME_BYTES, handshakeTimeout: 10_000 });
     let lastMessage = Date.now();
+    let responding = 0;
     socket.on('pong', () => { lastMessage = Date.now(); });
     socket.on('error', () => { /* close schedules a bounded retry without credential-bearing logs. */ });
     socket.on('message', (raw) => {
       lastMessage = Date.now();
       void (async () => {
-        if (this.socket !== socket || this.stopped) return;
+        if (this.socket !== socket || this.stopped || socket.readyState !== WebSocket.OPEN) return;
         this.options.runtime.assertSafe?.();
         const frame = JSON.parse(raw.toString()) as OrchestratorFrame;
         if (frame.type === 'challenge') {
           if (typeof frame.nonce !== 'string' || frame.nonce.length > 512) throw new Error('Invalid connector challenge');
-          socket.send(JSON.stringify({ type: 'hello', protocol: DEVICE_PROTOCOL, device_id: this.identity.device_id,
-            signature: sign(null, Buffer.from(deviceHelloPayload(this.identity.device_id!, frame.nonce)), this.identity.private_key).toString('base64url') }));
+          this.send(socket, { type: 'hello', protocol: DEVICE_PROTOCOL, device_id: this.identity.device_id,
+            signature: sign(null, Buffer.from(deviceHelloPayload(this.identity.device_id!, frame.nonce)), this.identity.private_key).toString('base64url') });
         } else if (frame.type === 'ready') {
           if (frame.device_id !== this.identity.device_id) throw new Error('Unexpected connected identity');
           this.ready = true;
@@ -135,14 +136,19 @@ export class DeviceConnector {
           this.options.runtime.log.info({ event: 'neb.channel.connected', device_id: this.identity.device_id, orchestrator: this.identity.origin, host: hostname() }, `Signal acquired… dropping you at ${hostname()}… jack in.`);
           await this.sendStatus();
         } else if (frame.type === 'request' && this.ready) {
+          // Count every response on this socket, including duplicate waiters.
+          // A normal WebSocket close flushes all frames queued before it.
+          responding++;
           try {
-            const result = await this.broker.handle(frame, (name, args, caller) => this.options.runtime.call(name, args, caller));
-            if (socket.readyState === WebSocket.OPEN && this.socket === socket) this.send(socket, { type: 'result', id: frame.id, result });
-          } catch (error) {
-            const e = toApiError(error);
-            if (socket.readyState === WebSocket.OPEN && this.socket === socket) socket.send(JSON.stringify({ type: 'result', id: frame.id, error: { reason: e.reason, message: e.message } }));
+            await this.respond(socket, frame);
+          } finally {
+            responding--;
+            if (!responding && this.socket === socket && this.broker.draining) {
+              this.ready = false;
+              socket.close(1000, 'Rotating device receipts');
+            }
           }
-          await this.sendStatus();
+          if (this.socket === socket && !this.broker.draining) await this.sendStatus();
         }
       })().catch(() => socket.close(1008, 'Invalid device protocol'));
     });
@@ -167,17 +173,39 @@ export class DeviceConnector {
     });
   }
 
+  private async respond(socket: WebSocket, frame: DeviceRequest) {
+    const response: DeviceResult = { type: 'result', id: frame.id };
+    try {
+      response.result = await this.broker.handle(frame, (name, args, caller) => this.options.runtime.call(name, args, caller));
+    } catch (error) {
+      const e = toApiError(error);
+      response.error = { reason: e.reason, message: e.message };
+    }
+    if (socket.readyState !== WebSocket.OPEN || this.socket !== socket) return;
+    if (this.broker.draining) response.draining = true;
+    try {
+      this.send(socket, response);
+    } catch {
+      // The tool may already have run. If even this small receipt cannot fit,
+      // the socket closes and the hub fails pending work as completion_unknown.
+      this.send(socket, { type: 'result', id: frame.id, draining: response.draining,
+        error: { reason: 'completion_unknown', message: 'Device response could not be sent; reconcile before retrying' } });
+    }
+  }
+
   private send(socket: WebSocket, value: unknown) {
     const data = JSON.stringify(value);
-    if (Buffer.byteLength(data) > MAX_FRAME_BYTES || socket.bufferedAmount > MAX_FRAME_BYTES)
+    if (socket.bufferedAmount + Buffer.byteLength(data) > MAX_FRAME_BYTES)
       throw new Error('Device response exceeds the bounded channel buffer');
     socket.send(data);
   }
 
   private async sendStatus() {
-    if (!this.ready || this.socket?.readyState !== WebSocket.OPEN) return;
+    const socket = this.socket;
+    if (!this.ready || socket?.readyState !== WebSocket.OPEN || this.broker.draining) return;
     const status = { ...await this.options.runtime.status(), lease: this.broker.current(), coordination: this.broker.coordination() };
-    if (this.ready && this.socket?.readyState === WebSocket.OPEN) this.send(this.socket, { type: 'status', status });
+    if (this.ready && this.socket === socket && socket.readyState === WebSocket.OPEN && !this.broker.draining)
+      this.send(socket, { type: 'status', status });
   }
 
   stop(): Promise<void> {

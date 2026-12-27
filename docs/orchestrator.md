@@ -580,6 +580,12 @@ needs a new key/state and fresh enrollment to return; ordinary offline
 registrations remain in inventory. Disconnects and reconnects invalidate old
 lease generations. They do not automatically replay mutations.
 
+Neb keeps up to 2,048 receipts and 64 MiB of serialized results per connection.
+When the count limit is reached or less than one full frame of space remains,
+Neb stops admitting new requests, finishes pending calls and reconnects. Acquire
+a fresh lease after reconnecting. A routed request larger than 16 MiB is
+rejected before dispatch, leaving the connection available for other calls.
+
 A dispatched call that loses its result may have completed. Treat
 `completion_unknown` as an operator reconciliation task, never a reason to repeat
 a mutation. The local broker persists fencing and unfinished desktop work; status

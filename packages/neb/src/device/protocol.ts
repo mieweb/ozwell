@@ -38,6 +38,8 @@ export type DeviceRequest =
 export interface DeviceResult {
   type: 'result';
   id: string;
+  /** Stop dispatching new requests while the connector flushes this generation. */
+  draining?: boolean;
   result?: unknown;
   error?: { reason: string; message: string };
 }

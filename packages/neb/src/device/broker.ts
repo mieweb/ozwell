@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { ApiError } from '../errors.js';
-import type { DesktopLease, DeviceRequest } from './protocol.js';
+import { ApiError, toApiError } from '../errors.js';
+import { MAX_FRAME_BYTES, type DesktopLease, type DeviceRequest } from './protocol.js';
 import { DESKTOP_TOOLS, FILE_TOOLS, SHELL_TOOLS } from './session-info.js';
 
+interface Receipt { digest: string; pending?: Promise<unknown>; body?: Buffer }
 interface Ledger { fence: number; pending: string[]; uncertain?: boolean }
 
 /** Local authority for the reverse channel; OS lock and reservation are separate. */
@@ -15,7 +16,9 @@ export class DeviceBroker {
   private pending = new Set<string>();
   private uncertain = false;
   private writes: Promise<unknown> = Promise.resolve();
-  private receipts = new Map<string, { digest: string; result: Promise<unknown> }>();
+  private receipts = new Map<string, Receipt>();
+  private receiptBytes = 0;
+  private overflowed = false;
 
   constructor(
     private path: string,
@@ -24,6 +27,7 @@ export class DeviceBroker {
     private filesAvailable: () => boolean = shellAvailable,
     private toolAllowed: (name: string) => boolean = () => true,
     private additionalDesktopTools: ReadonlySet<string> = new Set(),
+    private readonly receiptLimits = { count: 2048, bytes: 64 * 1024 * 1024 },
   ) {}
 
   private requireSharedDesktop() {
@@ -94,18 +98,54 @@ export class DeviceBroker {
     return lease;
   }
 
+  // Leave room for a full-size response. Work already in flight can still
+  // complete concurrently, so enforce the hard byte limit again on settlement.
+  get draining() {
+    return this.overflowed || this.receipts.size >= this.receiptLimits.count ||
+      this.receiptBytes > Math.max(0, this.receiptLimits.bytes - MAX_FRAME_BYTES);
+  }
+
+  private settle(id: string, receipt: Receipt, body: unknown) {
+    if (this.receipts.get(id) !== receipt) return; // disconnected generation
+    delete receipt.pending;
+    // Keep just the wire data. A rejected promise may also retain request
+    // objects, stack traces and arbitrary context from the tool implementation.
+    const encoded = JSON.stringify(body);
+    const bytes = Buffer.byteLength(encoded);
+    if (bytes > this.receiptLimits.bytes - this.receiptBytes) {
+      // Existing waiters still get their result. Keep the digest to prevent
+      // re-execution if another copy arrives before the channel closes.
+      this.overflowed = true;
+      return;
+    }
+    receipt.body = Buffer.from(encoded);
+    this.receiptBytes += bytes;
+  }
+
   async handle(request: DeviceRequest, execute: (name: string, args: Record<string, unknown>, caller: string) => Promise<unknown>) {
     if (!request.id || !request.caller_id) throw new ApiError('invalid_request', 'Request and caller identities are required');
     const digest = createHash('sha256').update(JSON.stringify(request)).digest('hex');
     const previous = this.receipts.get(request.id);
     if (previous) {
       if (previous.digest !== digest) throw new ApiError('invalid_request', 'Request ID was already used for different work or another caller');
-      return previous.result;
+      if (previous.pending) return previous.pending;
+      if (!previous.body) throw new ApiError('internal', 'Operation already settled; receipt unavailable, reconcile before retrying');
+      const { result, error } = JSON.parse(previous.body.toString());
+      if (error) throw new ApiError(error.reason, error.message, error);
+      return result;
     }
-    if (this.receipts.size >= 2048) throw new ApiError('limit_exceeded', 'Connection receipt limit reached; reconnect before submitting more work');
+    if (this.draining) throw new ApiError('limit_exceeded', 'Device channel is reconnecting; request was not dispatched');
     const operation = this.perform(request, execute);
-    this.receipts.set(request.id, { digest, result: operation });
-    return operation;
+    const receipt: Receipt = { digest, pending: operation };
+    this.receipts.set(request.id, receipt);
+    try {
+      const result = await operation;
+      this.settle(request.id, receipt, { result });
+      return result;
+    } catch (error) {
+      this.settle(request.id, receipt, toApiError(error).toBody());
+      throw error;
+    }
   }
 
   private async perform(request: DeviceRequest, execute: (name: string, args: Record<string, unknown>, caller: string) => Promise<unknown>) {
@@ -191,6 +231,8 @@ export class DeviceBroker {
     this.lease = null;
     this.fence++;
     this.receipts.clear();
+    this.receiptBytes = 0;
+    this.overflowed = false;
     await this.persist();
   }
 }

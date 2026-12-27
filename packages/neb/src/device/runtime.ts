@@ -9,9 +9,15 @@ import type { ComputerDeviceStatus } from './protocol.js';
 import { daemonUser, DESKTOP_TOOLS, FILE_TOOLS, requireDesktop, sessionInfo, SHELL_TOOLS } from './session-info.js';
 import type { ConnectorRuntime } from './connector.js';
 
+const INVENTORY = Symbol('inventory');
+interface ClientSlot {
+  pending: Promise<{ client: Client; close: () => Promise<void> }>;
+  active: number;
+}
+
 /** Adapts the owner's selected assets to the same connector interface as a provisioned appliance. */
 class NebRuntime implements ConnectorRuntime {
-  private clients = new Map<string, Promise<{ client: Client; close: () => Promise<void> }>>();
+  private clients = new Map<string | typeof INVENTORY, ClientSlot>();
   readonly broker: DeviceBroker;
   readonly log: AppContext['log'];
   constructor(private ctx: AppContext, stateFile: string, private name?: string) {
@@ -23,35 +29,60 @@ class NebRuntime implements ConnectorRuntime {
   }
   assertSafe() { this.ctx.emergency?.assertSafe(); }
   async close() {
-    await Promise.allSettled([...this.clients.values()].map(async (pending) => (await pending).close()));
+    await Promise.allSettled([...this.clients.values()].map(async ({ pending }) => (await pending).close()));
     this.clients.clear();
   }
-  private client(caller: string) {
-    const existing = this.clients.get(caller);
-    if (existing) return existing;
-    if (this.clients.size >= 32) throw new Error('Maximum active device callers reached');
-    const pending = (async () => {
-      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-      const server = buildMcp(this.ctx, () => ({ id: `device:${caller}`, name: caller.slice(0, 64), kind: 'agent' }), true);
-      const client = new Client({ name: 'nebuchadnezzar', version: '1' });
+
+  private async connectClient(caller: string) {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const server = buildMcp(this.ctx, () => ({ id: `device:${caller}`, name: caller.slice(0, 64), kind: 'agent' }), true);
+    const client = new Client({ name: 'nebuchadnezzar', version: '1' });
+    const close = async () => { await Promise.allSettled([client.close(), server.close()]); };
+    try {
       await server.connect(serverTransport); await client.connect(clientTransport);
-      return { client, close: async () => { await client.close(); await server.close(); } };
-    })();
-    this.clients.set(caller, pending);
-    return pending;
+      return { client, close };
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  }
+
+  private async withClient<T>(caller: string | typeof INVENTORY, work: (client: Client) => Promise<T>) {
+    let slot = this.clients.get(caller);
+    if (!slot) {
+      // Inventory must still work when all caller slots are busy.
+      if (caller !== INVENTORY && this.clients.size - Number(this.clients.has(INVENTORY)) >= 32) {
+        const idle = [...this.clients].find(([key, entry]) => key !== INVENTORY && !entry.active);
+        if (!idle) throw new Error('Maximum active device callers reached');
+        this.clients.delete(idle[0]);
+        void idle[1].pending.then(({ close }) => close());
+      }
+      slot = { pending: this.connectClient(caller === INVENTORY ? '__inventory__' : caller), active: 0 };
+      this.clients.set(caller, slot);
+    }
+    // Pin the slot across both initialization and the entire MCP request.
+    slot.active++;
+    try {
+      const { client } = await slot.pending.catch(error => {
+        if (this.clients.get(caller) === slot) this.clients.delete(caller);
+        throw error;
+      });
+      return await work(client);
+    } finally {
+      slot.active--;
+    }
   }
 
   async call(name: string, args: Record<string, unknown>, caller: string) {
     this.ctx.emergency?.assertSafe();
-    const { client } = await this.client(caller);
-    return client.callTool({ name, arguments: args }, undefined, { timeout: 11 * 60_000 });
+    return this.withClient(caller, client => client.callTool({ name, arguments: args }, undefined, { timeout: 11 * 60_000 }));
   }
 
   async status(): Promise<Omit<ComputerDeviceStatus, 'lease' | 'coordination'>> {
     const session = await sessionInfo(this.ctx);
-    const { client } = await this.client('__inventory__');
+    const inventory = await this.withClient(INVENTORY, client => client.listTools());
     const nativeUnsupported = new Set(['drag', 'activate_window', 'launch_app']);
-    const tools = (await client.listTools()).tools.map((t) => t.name).filter((name) =>
+    const tools = inventory.tools.map((t) => t.name).filter((name) =>
       (DESKTOP_TOOLS.has(name) || SHELL_TOOLS.has(name) || FILE_TOOLS.has(name) || name === 'get_session') &&
       allowsTool(this.ctx.config, name) &&
       (this.ctx.desktop.kind === 'x11' || !nativeUnsupported.has(name)));
