@@ -4,6 +4,7 @@
     "rootDir": "..",
     "outDir": "dist",
     "noEmit": false,
+    "declaration": true,
     "rewriteRelativeImportExtensions": true,
     "resolveJsonModule": true
   },

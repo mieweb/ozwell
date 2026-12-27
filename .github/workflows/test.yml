@@ -47,6 +47,15 @@ jobs:
           cd "$RUNNER_TEMP/installed"
           npm init -y
           npm install --no-audit --no-fund "$RUNNER_TEMP"/bundles/*.tgz
+          # Resolve both the type declarations and runtime helpers from the installed package.
+          cat > provider.mts <<'TS'
+          import { createId, validId, type Provider } from '@mieweb/ozwell-orchestrator/providers';
+          const options: Parameters<Provider['create']>[0] = { owner: { id: 'test' } };
+          if (!validId(createId(options))) throw new Error('Invalid provider ID');
+          TS
+          deps="$GITHUB_WORKSPACE/packages/orchestrator/node_modules"
+          node "$deps/typescript/bin/tsc" --strict --noEmit --module nodenext --typeRoots "$deps/@types" --types node provider.mts
+          node provider.mts
           npx --offline ozwell --version
           npx --offline ozwell agent create --help
           npx --offline ozwell agent run --help
