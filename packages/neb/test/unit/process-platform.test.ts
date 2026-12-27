@@ -29,6 +29,20 @@ const windowsJobs = (name: string) => {
 };
 const nodeJob = (script: string, extra: Partial<WorkerRequest> = {}) => ({ command: process.execPath, args: ['-e', script], shell: false, ...extra });
 
+it.skipIf(process.platform === 'win32')('runs a literal Linux job executable with shell disabled and no arguments', async () => {
+  const jobs = new Jobs(join(root, 'linux'), undefined, undefined, undefined, { platform: 'linux' });
+  managers.push(jobs);
+  const command = join(root, "owner's tool $HOME");
+  await writeFile(command, '#!/bin/sh\nprintf "literal %s" "$#"\n', { mode: 0o700 });
+  // The Linux job wrapper depends on GNU timeout, which may be absent on macOS.
+  if (process.platform === 'darwin') await writeFile(join(root, 'timeout'), '#!/bin/sh\nshift 2\nexec "$@"\n', { mode: 0o700 });
+  const env = { PATH: `${process.env.PATH}:${root}` };
+  for (const options of [{}, { args: [] }]) {
+    const id = await jobs.start({ command, shell: false, env, ...options });
+    expect(await jobs.wait(id, 5000)).toMatchObject({ state: 'exited', exit_code: 0, stdout: 'literal 0' });
+  }
+});
+
 describe('Windows process command boundaries', () => {
   it('encodes PowerShell command strings without interpolating argv, Unicode or shell text into a command line', () => {
     const text = "Write-Output 'a & b; $(literal) 漢字'; exit 3";

@@ -63,6 +63,7 @@ export const summarize = ({ stdout, stderr, stdout_offset, stderr_offset, trunca
 const END = { stdout: Number.MAX_SAFE_INTEGER, stderr: Number.MAX_SAFE_INTEGER };
 
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+const usesShell = (req: JobStart) => req.shell ?? !req.args?.length;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const LIST_CONCURRENCY = 16;
 /** Job spans kept open at once; jobs started beyond this get no span. */
@@ -156,7 +157,7 @@ export class Jobs {
     // The command line itself is not recorded: it may carry secrets.
     // The slot is reserved before the await, so concurrent starts can't exceed the cap.
     const span = this.spans.size + this.starting < MAX_OPEN_SPANS
-      ? tracer.start('exec', { attrs: { 'exec.streamed': false, 'exec.shell': !req.args?.length, 'exec.job': true } }) : null;
+      ? tracer.start('exec', { attrs: { 'exec.streamed': false, 'exec.shell': usesShell(req), 'exec.job': true } }) : null;
     if (span) this.starting++;
     try {
       const id = await this.startJob(req);
@@ -180,7 +181,7 @@ export class Jobs {
     const id = 'j-' + randomBytes(9).toString('base64url').toLowerCase().replace(/[^a-z0-9]/g, '0').slice(0, 12);
     const dir = join(this.root, id);
     await mkdir(dir, { mode: 0o700 });
-    const command = req.args?.length ? [req.command, ...req.args].map(q).join(' ') : req.command;
+    const command = usesShell(req) ? req.command : [req.command, ...(req.args ?? [])].map(q).join(' ');
     const timeoutS = Math.max(1, Math.ceil(Math.min(req.timeout_ms ?? 3_600_000, 24 * 3_600_000) / 1000));
     await writeFile(join(dir, 'cmd.sh'), command + '\n');
     if (req.stdin !== undefined) await writeFile(join(dir, 'stdin'), req.stdin);

@@ -21,6 +21,27 @@ async function directory() { const dir = await mkdtemp(join(tmpdir(), 'neb-asset
 const auth = { authorization: 'Bearer test-owner' };
 
 describe('computer and Neb installation choices', () => {
+  it.each([
+    ['neb', 'ozwell_neb_token', 'ozwell_computer_token'],
+    ['computer', 'ozwell_computer_token', 'ozwell_neb_token'],
+  ] as const)('keeps %s browser authentication independent on the same host', async (service, own, other) => {
+    const dir = await directory();
+    const desktop = new UnsharedDesktop('macos');
+    const app = await buildServer({
+      config: { ...defaults(service), tokenFile: join(dir, 'token'), fsRoot: dir },
+      desktop, log: pino({ level: 'silent' }), token: 'test-owner', version: 'test', a11y: null, ptyAvailable: false, updater: null, browser: null,
+    });
+    try {
+      const login = await app.inject('/?token=test-owner');
+      expect(login.statusCode).toBe(302);
+      expect(login.headers['set-cookie']).toBe(`${own}=test-owner; HttpOnly; SameSite=Lax; Path=/`);
+      const session = (cookie: string) => app.inject({ url: '/api/v1/session', headers: { cookie } });
+      expect((await session(`${other}=test-owner`)).statusCode).toBe(401);
+      expect((await session(`${other}=other-token; ${own}=test-owner`)).statusCode).toBe(200);
+      expect(app.swagger()).toMatchObject({ components: { securitySchemes: { cookie: { in: 'cookie', name: own } } } });
+    } finally { await app.close(); await desktop.stop(); }
+  });
+
   it('keeps independent names, ports, credentials and environment namespaces', () => {
     const computer = loadConfig({ OZWELL_COMPUTER_PORT: '8083', NEB_PORT: '2068' }).config;
     const neb = loadConfig({ OZWELL_COMPUTER_PORT: '8083', OZWELL_COMPUTER_TOKEN: 'vm-only', NEB_PORT: '2068' }, [], 'neb').config;

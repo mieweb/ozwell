@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Logger } from 'pino';
 import type { Config } from './config.js';
-import { registerAuth, redactUrl } from './auth/plugin.js';
+import { COOKIE_NAMES, registerAuth, redactUrl } from './auth/plugin.js';
 import { ApiError, toApiError } from './errors.js';
 import type { DesktopBackend, AccessibilityBackend } from './backend.js';
 import coreRoutes from './routes/core.js';
@@ -143,6 +143,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     reply.code(404).send(new ApiError('target_unavailable', `no route for ${req.method} ${redactUrl(req.url)}`).toBody());
   });
 
+  const cookieName = COOKIE_NAMES[ctx.config.service ?? 'computer'];
   await app.register(fastifyWebsocket, { options: { maxPayload: 16 * 1024 * 1024 } });
   await app.register(fastifySwagger, {
     openapi: {
@@ -153,7 +154,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
           bearer: { type: 'http', scheme: 'bearer' },
           header: { type: 'apiKey', in: 'header', name: 'X-Auth-Token' },
           query: { type: 'apiKey', in: 'query', name: 'token' },
-          cookie: { type: 'apiKey', in: 'cookie', name: 'ozwell_computer_token' },
+          cookie: { type: 'apiKey', in: 'cookie', name: cookieName },
         },
       },
       security: [{ bearer: [] }, { header: [] }, { query: [] }, { cookie: [] }],
@@ -162,7 +163,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(fastifySwaggerUi, { routePrefix: '/api/docs' });
 
   app.addHook('onRequest', async () => { ctx.emergency?.assertSafe(); });
-  registerAuth(app, { token: ctx.token });
+  registerAuth(app, { token: ctx.token, cookieName });
   app.addHook('onRequest', async (req) => {
     if (ctx.config.service !== 'neb') return;
     const path = req.routeOptions?.url ?? req.url.split('?')[0]!;

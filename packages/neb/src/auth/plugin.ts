@@ -2,7 +2,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ApiError } from '../errors.js';
 import { tokenEquals } from './token.js';
 
-export const COOKIE_NAME = 'ozwell_computer_token';
+// Browser cookies are shared across ports on the same host.
+export const COOKIE_NAMES = { computer: 'ozwell_computer_token', neb: 'ozwell_neb_token' };
 
 export function parseCookies(header: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -21,7 +22,7 @@ export function parseCookies(header: string | undefined): Record<string, string>
 export type CredentialSource = 'query' | 'bearer' | 'x-auth-token' | 'cookie';
 
 /** Collect candidate credentials in priority order. */
-export function extractCredentials(req: Pick<FastifyRequest, 'headers' | 'url'>): Array<[CredentialSource, string]> {
+export function extractCredentials(req: Pick<FastifyRequest, 'headers' | 'url'>, cookieName = COOKIE_NAMES.computer): Array<[CredentialSource, string]> {
   const out: Array<[CredentialSource, string]> = [];
   const q = new URL(req.url, 'http://x').searchParams.get('token');
   if (q) out.push(['query', q]);
@@ -32,13 +33,13 @@ export function extractCredentials(req: Pick<FastifyRequest, 'headers' | 'url'>)
   }
   const xat = req.headers['x-auth-token'];
   if (typeof xat === 'string' && xat) out.push(['x-auth-token', xat]);
-  const cookie = parseCookies(req.headers.cookie)[COOKIE_NAME];
+  const cookie = parseCookies(req.headers.cookie)[cookieName];
   if (cookie) out.push(['cookie', cookie]);
   return out;
 }
 
-export function authenticate(token: string, req: Pick<FastifyRequest, 'headers' | 'url'>): CredentialSource | null {
-  for (const [src, val] of extractCredentials(req)) if (tokenEquals(token, val)) return src;
+export function authenticate(token: string, req: Pick<FastifyRequest, 'headers' | 'url'>, cookieName = COOKIE_NAMES.computer): CredentialSource | null {
+  for (const [src, val] of extractCredentials(req, cookieName)) if (tokenEquals(token, val)) return src;
   return null;
 }
 
@@ -86,6 +87,7 @@ function isShell(req: FastifyRequest): boolean {
 
 export interface AuthOptions {
   token: string | null; // null => disabled
+  cookieName: string;
 }
 
 export function registerAuth(app: FastifyInstance, opts: AuthOptions): void {
@@ -95,14 +97,14 @@ export function registerAuth(app: FastifyInstance, opts: AuthOptions): void {
 
   app.addHook('onRequest', async (req, reply) => {
     if (isExempt(req)) return;
-    const src = authenticate(token, req);
+    const src = authenticate(token, req, opts.cookieName);
     if (src) {
       (req as FastifyRequest & { authSource: CredentialSource | null }).authSource = src;
       if (src === 'query' && isBrowserPage(req)) {
         const u = new URL(req.url, 'http://x');
         u.searchParams.delete('token');
         const cookie = [
-          `${COOKIE_NAME}=${encodeURIComponent(token)}`,
+          `${opts.cookieName}=${encodeURIComponent(token)}`,
           'HttpOnly',
           // Lax, not Strict: a ?token= link opened from another site (chat, email, the
           // Ozwell workspace) is a cross-site navigation, and browsers withhold Strict
