@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import x11 from 'x11';
 import { call, type XSession } from './connection.js';
 import { ApiError } from '../errors.js';
+import { markDesktopDispatch } from '../device/dispatch.js';
 
 export interface Bounds { x: number; y: number; width: number; height: number }
 
@@ -269,6 +270,7 @@ export class WindowManager extends EventEmitter {
     const atom = await this.s.atom(type);
     // Resolving the window and its atoms can outlive the initial session check.
     if (this.checkSession) await this.checkSession();
+    markDesktopDispatch();
     this.s.X.SendClientMessage(this.s.root, wid, atom, 32, data);
     await this.s.sync();
   }
@@ -278,10 +280,13 @@ export class WindowManager extends EventEmitter {
       await this.clientMessage(wid, '_NET_ACTIVE_WINDOW', [2, 0, 0]);
     } else {
       if (this.checkSession) await this.checkSession();
+      markDesktopDispatch();
       this.s.X.MapWindow(wid);
       if (this.checkSession) await this.checkSession();
+      markDesktopDispatch();
       this.s.X.RaiseWindow(wid);
       if (this.checkSession) await this.checkSession();
+      markDesktopDispatch();
       this.s.X.SetInputFocus(wid, 1, 0);
       await this.s.sync();
     }
@@ -313,6 +318,7 @@ export class WindowManager extends EventEmitter {
       const del = await this.s.atom('WM_DELETE_WINDOW');
       const acceptsDelete = u32list(protocols?.data).includes(del);
       if (this.checkSession) await this.checkSession();
+      markDesktopDispatch();
       if (acceptsDelete) {
         this.s.X.SendClientMessage(wid, wid, atom, 32, [del, 0], 0);
       } else this.s.X.DestroyWindow(wid);
@@ -336,6 +342,7 @@ export class WindowManager extends EventEmitter {
       const opts: Record<string, number> = {};
       for (const k of ['x', 'y', 'width', 'height'] as const) if (b[k] !== undefined) opts[k] = b[k]!;
       if (this.checkSession) await this.checkSession();
+      markDesktopDispatch();
       this.s.X.ConfigureWindow(wid, opts);
       await this.s.sync();
     }

@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import type {
   ActionResult, CuaDriverLike, GetWindowStateInput, ToolResult, WindowInfo, WindowStateOutput,
 } from '@trycua/cua-driver';
+import { markDesktopDispatch } from '../device/dispatch.js';
 import { ApiError, unsupported } from '../errors.js';
 
 export type { WindowInfo, WindowStateOutput } from '@trycua/cua-driver';
@@ -300,12 +301,14 @@ export class SdkCuaClient implements CuaClient {
     const point = await this.pixels(x, y);
     await guard();
     await this.invoke('input', async (driver, sdk) => {
-      const result = await driver.click({
+      const input = {
         target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }),
         position: new sdk.ClickPosition.Coordinates(point),
         deliveryMode: sdk.InputDeliveryMode.Foreground,
         button: { left: sdk.ClickButton.Left, right: sdk.ClickButton.Right, middle: sdk.ClickButton.Middle }[button], count,
-      });
+      };
+      markDesktopDispatch();
+      const result = await driver.click(input);
       if (result.error) throw cuaError({ errorCode: result.error.code, message: result.summary ?? result.error.hint ?? 'Click refused' }, 'input');
     });
   }
@@ -334,25 +337,33 @@ export class SdkCuaClient implements CuaClient {
     await this.invoke('input', async driver => {
       // Typed move/scroll inputs currently omit delivery_mode; the verified
       // generic SDK contract lets this foreground-only pilot state it explicitly.
-      checked(await driver.callTool(name, JSON.stringify({ ...args, scope: 'desktop', delivery_mode: 'foreground' })), 'input');
+      const input = JSON.stringify({ ...args, scope: 'desktop', delivery_mode: 'foreground' });
+      markDesktopDispatch();
+      checked(await driver.callTool(name, input), 'input');
     });
   }
 
   async type(text: string): Promise<void> {
     await this.invoke('input', async (driver, sdk) => {
-      checked(await driver.typeText({ text, target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }) }), 'input');
+      const target = new sdk.ActionTarget.Desktop({ displayId: 'primary' });
+      markDesktopDispatch();
+      checked(await driver.typeText({ text, target }), 'input');
     });
   }
 
   async press(key: string, modifiers?: string[]): Promise<void> {
     await this.invoke('input', async (driver, sdk) => {
-      checked(await driver.pressKey({ key, modifiers, target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }) }), 'input');
+      const target = new sdk.ActionTarget.Desktop({ displayId: 'primary' });
+      markDesktopDispatch();
+      checked(await driver.pressKey({ key, modifiers, target }), 'input');
     });
   }
 
   async hotkey(keys: string[]): Promise<void> {
     await this.invoke('input', async (driver, sdk) => {
-      checked(await driver.hotkey({ keys, target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }) }), 'input');
+      const target = new sdk.ActionTarget.Desktop({ displayId: 'primary' });
+      markDesktopDispatch();
+      checked(await driver.hotkey({ keys, target }), 'input');
     });
   }
 
@@ -365,7 +376,10 @@ export class SdkCuaClient implements CuaClient {
   }
 
   async clipboardWrite(text: string): Promise<void> {
-    await this.invoke('clipboard', async driver => { checked(await driver.clipboardWrite({ text }), 'clipboard'); });
+    await this.invoke('clipboard', async driver => {
+      markDesktopDispatch();
+      checked(await driver.clipboardWrite({ text }), 'clipboard');
+    });
   }
 
   async windowState(pid: number, windowId: bigint, options: CuaWindowOptions = {}): Promise<WindowStateOutput> {
@@ -391,12 +405,14 @@ export class SdkCuaClient implements CuaClient {
     // Tokens are bound to the native snapshot/window/session. Never synthesize a
     // coordinate fallback for a refused or stale accessibility token.
     return this.invoke('a11y', async (driver, sdk) => {
-      const result = await driver.click({
+      const input = {
         target: new sdk.ActionTarget.Window({ pid, windowId }),
         position: new sdk.ClickPosition.Element({ elementToken: token }),
         deliveryMode: sdk.InputDeliveryMode.Background,
         button: sdk.ClickButton.Left, count: 1,
-      });
+      };
+      markDesktopDispatch();
+      const result = await driver.click(input);
       if (result.error) throw cuaError({ errorCode: result.error.code, message: result.summary ?? result.error.hint ?? 'Accessibility press refused' }, 'a11y');
       return result;
     });

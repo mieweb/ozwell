@@ -3,6 +3,7 @@ import x11 from 'x11';
 import type { XSession } from './connection.js';
 import { call } from './connection.js';
 import { getProperty, u32list } from './windows.js';
+import { markDesktopDispatch } from '../device/dispatch.js';
 
 export interface ClipboardContent {
   text?: string;
@@ -128,6 +129,7 @@ export class Clipboard extends EventEmitter {
     // until the guard succeeds, then dispatch both claims without yielding.
     if (this.checkSession) await this.checkSession();
     this.owned = owned;
+    markDesktopDispatch();
     for (const atom of selections) this.s.X.SetSelectionOwner(this.win, atom, 0);
     await this.s.sync();
     if (!this.s.ext.fixes) this.notifyOwnedChange();

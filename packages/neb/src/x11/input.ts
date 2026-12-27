@@ -1,6 +1,7 @@
 import { call, type XSession } from './connection.js';
 import { charToKeysym, isModifierKeysym, keysymCasePair, MODIFIER_KEYSYM, type Modifier, XK } from './keymap.js';
 import { unsupported } from '../errors.js';
+import { markDesktopDispatch } from '../device/dispatch.js';
 
 const KeyPress = 2, KeyRelease = 3, ButtonPress = 4, ButtonRelease = 5, MotionNotify = 6;
 
@@ -121,6 +122,7 @@ export class InputController {
     if (this.checkInput) await this.checkInput();
     this.remapping = true;
     try {
+      markDesktopDispatch();
       this.s.X.ChangeKeyboardMapping(kc, syms.length, syms);
       await this.s.sync();
     } finally {
@@ -152,10 +154,12 @@ export class InputController {
       const loc = await this.locate(keysym);
       if (this.checkInput) await this.checkInput();
       this.pressedKeys.set(keysym, loc.keycode);
+      markDesktopDispatch();
       this.fake(KeyPress, loc.keycode);
     } else {
       const kc = this.pressedKeys.get(keysym) ?? (await this.locate(keysym)).keycode;
       this.pressedKeys.delete(keysym);
+      markDesktopDispatch();
       this.fake(KeyRelease, kc);
     }
     await this.s.sync();
@@ -172,6 +176,7 @@ export class InputController {
     if (loc.level !== 1) return this.keyRaw(keysym, down);
     const shift = await this.locate(XK.Shift_L);
     if (this.checkInput) await this.checkInput();
+    markDesktopDispatch();
     this.fake(KeyPress, shift.keycode);
     this.pressedKeys.set(keysym, loc.keycode);
     this.fake(KeyPress, loc.keycode);
@@ -195,6 +200,7 @@ export class InputController {
     if (needShift) mods.push('shift');
     await this.modifiersDown(mods);
     if (this.checkInput) await this.checkInput();
+    markDesktopDispatch();
     this.fake(KeyPress, loc.keycode);
     if (opts.holdMs) { await this.s.sync(); await sleep(opts.holdMs); }
     this.fake(KeyRelease, loc.keycode);
@@ -212,6 +218,7 @@ export class InputController {
 
   async moveTo(x: number, y: number): Promise<void> {
     if (this.checkInput) await this.checkInput();
+    markDesktopDispatch();
     this.fake(MotionNotify, 0, Math.round(x), Math.round(y));
     await this.s.sync();
   }
@@ -219,6 +226,7 @@ export class InputController {
   async button(button: number, down: boolean): Promise<void> {
     if (down && this.checkInput) await this.checkInput();
     if (down) this.pressedButtons.add(button); else this.pressedButtons.delete(button);
+    markDesktopDispatch();
     this.fake(down ? ButtonPress : ButtonRelease, button);
     await this.s.sync();
   }

@@ -3,6 +3,7 @@ import pino from 'pino';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { defaults } from '../../src/config.js';
 import { Desktop } from '../../src/desktop.js';
+import { trackDesktopDispatch } from '../../src/device/dispatch.js';
 import { buildServer } from '../../src/server.js';
 import { setTheme } from '../../src/theme.js';
 
@@ -10,7 +11,11 @@ import { setTheme } from '../../src/theme.js';
 // host processes, running XFCE commands, or reading or writing the user's marker.
 const native = vi.hoisted(() => ({
   lookup: vi.fn<() => Promise<string[]>>(), spawn: vi.fn<() => EventEmitter>(),
-  run: vi.fn(async () => ({})), write: vi.fn(async () => {}),
+  run: vi.fn(() => {
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit('spawn'));
+    return Object.assign(Promise.resolve({}), { child });
+  }), write: vi.fn(async () => {}),
 }));
 vi.mock('node:child_process', async original => {
   const { promisify } = await import('node:util');
@@ -19,7 +24,8 @@ vi.mock('node:child_process', async original => {
 });
 vi.mock('node:fs/promises', async original => ({
   ...await original<typeof import('node:fs/promises')>(),
-  readFile: async () => 'light\n', readdir: native.lookup, mkdir: async () => {}, writeFile: native.write,
+  readFile: async (path: string) => path.endsWith('/comm') ? 'xfsettingsd' : path.endsWith('/environ') ? 'DISPLAY=:99' : 'light\n',
+  stat: async () => ({ uid: process.getuid?.() }), readdir: native.lookup, mkdir: async () => {}, writeFile: native.write,
 }));
 
 let locked: boolean;
@@ -52,6 +58,22 @@ async function fixture(service: 'neb' | 'computer' = 'neb') {
 }
 
 describe('X11 theme dispatch', () => {
+  it('distinguishes a missing daemon from a failed update after xfconf-query started', async () => {
+    const state = { dispatched: false };
+    native.spawn.mockImplementationOnce(() => {
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit('error', Object.assign(new Error('missing'), { code: 'ENOENT' })));
+      return child;
+    });
+    await expect(trackDesktopDispatch(state, () => setTheme('dark', ':99'))).rejects.toThrow('xfsettingsd is not installed');
+    expect(state.dispatched).toBe(false);
+    native.lookup.mockResolvedValueOnce(['1']); // An existing daemon leaves only the setting updates.
+    native.write.mockRejectedValueOnce(new Error('marker write failed'));
+    await expect(trackDesktopDispatch(state, () => setTheme('dark', ':99'))).rejects.toThrow('marker write failed');
+    expect(native.spawn).toHaveBeenCalledOnce();
+    expect(state.dispatched).toBe(true);
+  });
+
   it.each(['discovery', 'startup'])('blocks further native changes if the login locks during daemon %s', async phase => {
     const { put, publish } = await fixture();
     if (phase === 'discovery') native.lookup.mockImplementationOnce(async () => { locked = true; return []; });

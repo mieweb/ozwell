@@ -603,6 +603,9 @@ a mutation. The broker records unfinished local HTTP and MCP desktop operations
 as well as work received through Orchestrator. A restart during either kind of
 work blocks further desktop access until reconciliation, even without a lease.
 The device can report `coordination.completion_unknown` in this state.
+If a local action reaches the desktop but fails before it can confirm the
+result, the broker also blocks further desktop work. A failed read or a
+request rejected before dispatch leaves the desktop available.
 
 After stopping the daemon and verifying that the actual work has ended and the
 desktop is idle, run this locally from the repository root:

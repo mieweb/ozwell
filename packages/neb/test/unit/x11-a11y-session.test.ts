@@ -3,6 +3,7 @@ import { sessionBus, type Message, type MessageBus } from '@jellybrick/dbus-next
 import pino from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { A11y } from '../../src/a11y/atspi.js';
+import { trackDesktopDispatch } from '../../src/device/dispatch.js';
 import { ApiError } from '../../src/errors.js';
 
 vi.mock('@jellybrick/dbus-next', async importOriginal => ({
@@ -97,12 +98,15 @@ describe('AT-SPI action dispatch', () => {
       return reply;
     });
     const act = () => a11y.act(tree.snapshot_id, tree.nodes[0].element_id, action, '5');
-    await expect(act()).rejects.toMatchObject({ reason: 'permission_denied' });
+    const state = { dispatched: false };
+    await expect(trackDesktopDispatch(state, act)).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(state.dispatched).toBe(false);
     expect(guard).toHaveBeenCalledOnce();
     expect(bus.writes).toEqual([]);
     bus.call.mockImplementation(send);
     locked = false;
-    await expect(act()).resolves.toMatchObject({ ok: true });
+    await expect(trackDesktopDispatch(state, act)).resolves.toMatchObject({ ok: true });
+    expect(state.dispatched).toBe(true);
     expect(bus.writes).toEqual([member]);
   });
 

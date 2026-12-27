@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { ApiError, toApiError } from '../errors.js';
+import { trackDesktopDispatch } from './dispatch.js';
 import { MAX_FRAME_BYTES, type DesktopLease, type DeviceRequest } from './protocol.js';
 import { DESKTOP_READS, DESKTOP_TOOLS, FILE_TOOLS, SHELL_TOOLS } from './session-info.js';
 
@@ -85,14 +86,24 @@ export class DeviceBroker {
     // is durable. A crash at any point during the callback then fails closed.
     this.localOperations++;
     const admission = this.localAdmission ??= this.persist();
-    const operation = admission.then(() => {
+    const operation = admission.then(async () => {
       if (!this.started) throw new ApiError('permission_denied', 'Desktop coordination is stopping');
-      return work();
-    }).finally(() => {
-      if (--this.localOperations === 0) {
-        this.localAdmission = undefined;
-        return this.persist();
+      if (this.uncertain) throw new ApiError('permission_denied', 'Previous desktop work requires reconciliation');
+      // A route name or error code cannot distinguish a rejected preflight from
+      // a partially delivered action. MCP also returns errors as tool results.
+      const state = { dispatched: false };
+      let failed = true;
+      try {
+        const result = await trackDesktopDispatch(state, work);
+        failed = this.ambiguous(result);
+        return result;
+      } finally {
+        if (failed && state.dispatched) this.uncertain = true;
       }
+    }).finally(() => {
+      const last = --this.localOperations === 0;
+      if (last) this.localAdmission = undefined;
+      if (last || this.uncertain) return this.persist();
     });
     this.desktopOperations.add(operation);
     try { return await operation; }

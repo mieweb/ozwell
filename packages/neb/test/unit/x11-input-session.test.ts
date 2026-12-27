@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import pino from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Desktop } from '../../src/desktop.js';
+import { trackDesktopDispatch } from '../../src/device/dispatch.js';
 import { ApiError } from '../../src/errors.js';
 import type { XSession } from '../../src/x11/connection.js';
 import { XK } from '../../src/x11/keymap.js';
@@ -71,7 +72,9 @@ describe('physical X11 window mutations', () => {
     const send = s.X.SendClientMessage = vi.fn();
     vi.spyOn(windows, 'hasWindowManager').mockResolvedValue(true);
     vi.spyOn(s, 'sync').mockImplementationOnce(async () => lock());
-    await expect(windows.setBounds(42, { width: 80 })).rejects.toMatchObject({ reason: 'permission_denied' });
+    const state = { dispatched: false };
+    await expect(trackDesktopDispatch(state, () => windows.setBounds(42, { width: 80 }))).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(state.dispatched).toBe(true);
     expect(send).toHaveBeenCalledOnce();
   });
 
@@ -198,7 +201,9 @@ describe('X11 clipboard admission', () => {
       }
       return 1;
     });
-    await expect(clipboard.write(content)).rejects.toMatchObject({ reason: 'permission_denied' });
+    const state = { dispatched: false };
+    await expect(trackDesktopDispatch(state, () => clipboard.write(content))).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(state.dispatched).toBe(false);
     expect(claim).not.toHaveBeenCalled();
     expect(change).not.toHaveBeenCalled();
     expect(await clipboard.read()).toEqual({ text: 'original', generation: 1 });
@@ -244,6 +249,34 @@ describe('X11 clipboard admission', () => {
 });
 
 describe('physical X11 input admission', () => {
+  it.each(['key', 'button', 'move', 'clipboard', 'window'])('records %s dispatch even if X11 sync fails', async action => {
+    const { desktop } = fixture();
+    const { input, clipboard, windows, s } = desktop.ctl();
+    s.X.SetSelectionOwner = s.X.ConfigureWindow = vi.fn();
+    vi.spyOn(windows, 'hasWindowManager').mockResolvedValue(false);
+    vi.spyOn(s, 'sync').mockRejectedValueOnce(new Error('lost acknowledgement'));
+    const state = { dispatched: false };
+    await expect(trackDesktopDispatch(state, async () => {
+      if (action === 'key') await input.tap(97);
+      if (action === 'button') await input.button(1, true);
+      if (action === 'move') await input.moveTo(1, 2);
+      if (action === 'clipboard') await clipboard.write({ text: 'test' });
+      if (action === 'window') await windows.setBounds(42, { x: 3 });
+    })).rejects.toThrow('lost acknowledgement');
+    expect(state.dispatched).toBe(true);
+  });
+
+  it('does not count releasing previously held input as dispatch of a rejected operation', async () => {
+    const { desktop, lock, events } = fixture();
+    await desktop.ctl().input.keyRaw(97, true);
+    lock();
+    const state = { dispatched: false };
+    await expect(trackDesktopDispatch(state, () => desktop.pointerAction({ action: 'click' })))
+      .rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(events).toEqual(['key-down:8', 'key-up:8']);
+    expect(state.dispatched).toBe(false);
+  });
+
   it('checks for window ID reuse after a screenshot click leaves the queue', async () => {
     const { desktop, events } = fixture();
     const { input, windows, s } = desktop.ctl();

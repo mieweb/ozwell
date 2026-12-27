@@ -2,6 +2,7 @@ import type { CuaDriverLike, ToolResult } from '@trycua/cua-driver';
 import { PNG } from 'pngjs';
 import pino from 'pino';
 import { describe, expect, it, vi } from 'vitest';
+import { trackDesktopDispatch } from '../../src/device/dispatch.js';
 import { MacDesktop } from '../../src/macos/desktop.js';
 import type { DesktopSessionStatus } from '../../src/session.js';
 import { CuaConnectionError, cuaError, SdkCuaClient, type CuaSdk } from '../../src/macos/driver.js';
@@ -74,7 +75,10 @@ describe('native Cua SDK boundary', () => {
         session.state = 'locked';
         return screen;
       });
-      await expect(desktop.pointerAction({ action, x: 1, y: 1, dx: 1, dy: 1 })).rejects.toMatchObject({ reason: 'target_unavailable' });
+      const state = { dispatched: false };
+      await expect(trackDesktopDispatch(state, () => desktop.pointerAction({ action, x: 1, y: 1, dx: 1, dy: 1 })))
+        .rejects.toMatchObject({ reason: 'target_unavailable' });
+      expect(state.dispatched).toBe(false);
       expect(session.state).toBe('locked');
       expect(native.click).not.toHaveBeenCalled();
       expect(native.callTool.mock.calls.map(([name]) => name)).not.toContain('move_cursor');
@@ -92,7 +96,10 @@ describe('native Cua SDK boundary', () => {
         }
         return ok({ accessibility: true, screen_recording: true });
       });
-      await expect(desktop.pointerAction({ action: 'scroll', x: 1, y: 1, dx: 2, dy: 3 })).rejects.toMatchObject({ reason: 'target_unavailable' });
+      const state = { dispatched: false };
+      await expect(trackDesktopDispatch(state, () => desktop.pointerAction({ action: 'scroll', x: 1, y: 1, dx: 2, dy: 3 })))
+        .rejects.toMatchObject({ reason: 'target_unavailable' });
+      expect(state.dispatched).toBe(true);
       const scrolls = native.callTool.mock.calls.filter(([name]) => name === 'scroll');
       expect(scrolls).toHaveLength(1);
       expect(JSON.parse(scrolls[0][1])).toMatchObject({ direction: 'right', amount: 2 });
@@ -197,6 +204,29 @@ describe('native Cua SDK boundary', () => {
     await client.stop();
   });
 
+  it('tracks each native input and clipboard write independently of reads', async () => {
+    const { client } = fixture();
+    const reads = { dispatched: false };
+    await trackDesktopDispatch(reads, async () => {
+      await client.start();
+      await client.screen();
+      await client.cursor();
+      await client.clipboardRead();
+      await client.windowState(123, 9007199254740993n);
+    });
+    expect(reads.dispatched).toBe(false);
+    for (const write of [
+      () => client.click(1, 1, 'left', 1, allowDispatch), () => client.move(1, 1, allowDispatch),
+      () => client.type('fixture'), () => client.press('Return'), () => client.hotkey(['cmd', 'a']),
+      () => client.clipboardWrite('fixture'),
+    ]) {
+      const state = { dispatched: false };
+      await trackDesktopDispatch(state, write);
+      expect(state.dispatched).toBe(true);
+    }
+    await client.stop();
+  });
+
   it('keeps keyboard input addressed to the primary desktop and supports text clipboard', async () => {
     const { client, native } = fixture();
     await client.start();
@@ -240,8 +270,11 @@ describe('native Cua SDK boundary', () => {
     await client.windowState(123, hwnd);
     native.click.mockRejectedValueOnce(new Error('Acknowledgement lost'));
     const press = () => client.pressElement(123, hwnd, 'snapshot-1:2', 'snapshot-1');
-    await expect(press()).rejects.toThrow('Acknowledgement lost');
-    await expect(press()).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    const sent = { dispatched: false }, stale = { dispatched: false };
+    await expect(trackDesktopDispatch(sent, press)).rejects.toThrow('Acknowledgement lost');
+    expect(sent.dispatched).toBe(true);
+    await expect(trackDesktopDispatch(stale, press)).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    expect(stale.dispatched).toBe(false);
     expect(native.click).toHaveBeenCalledTimes(1);
     await client.stop();
   });

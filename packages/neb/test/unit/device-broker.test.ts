@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeviceBroker } from '../../src/device/broker.js';
+import { markDesktopDispatch } from '../../src/device/dispatch.js';
 import { MAX_FRAME_BYTES, type DesktopLease, type DeviceRequest } from '../../src/device/protocol.js';
 import { reconcileDevice } from '../../src/device/reconcile.js';
 import { desktopSession, requireDesktop, sessionInfo } from '../../src/device/session-info.js';
@@ -104,6 +105,55 @@ describe('local device resource broker', () => {
     expect(await pending()).toEqual([]);
     await f.acquire('a', 'retry');
     await expect(f.broker.withLocalControl(async () => true)).rejects.toMatchObject({ reason: 'permission_denied' });
+  });
+
+  it('isolates dispatch evidence across overlapping local calls and persists uncertainty before the last call returns', async () => {
+    const f = await fixture();
+    let started!: () => void, finish!: () => void;
+    const pending = new Promise<void>(resolve => { started = resolve; });
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const first = f.broker.withLocalControl(async () => {
+      markDesktopDispatch();
+      started();
+      await gate;
+      return { ok: true };
+    });
+    await pending;
+    try {
+      // Neither a read failure nor a rejected preflight dispatched anything,
+      // even though the still-running first callback has already sent input.
+      await expect(f.broker.withLocalControl(async () => { throw new Error('read failed'); })).rejects.toThrow('read failed');
+      await f.broker.withLocalControl(async () => ({ isError: true }));
+      expect(f.broker.coordination().completion_unknown).toBe(false);
+      const error = { isError: true, content: [] };
+      const result = await f.broker.withLocalControl(async () => {
+        await Promise.resolve();
+        markDesktopDispatch();
+        return error;
+      });
+      expect(result).toBe(error);
+      expect(JSON.parse(await readFile(f.path, 'utf8'))).toMatchObject({ pending: ['local'], uncertain: true });
+      await expect(f.broker.withLocalControl(f.execute)).rejects.toThrow('reconciliation');
+    } finally { finish(); await first; }
+    expect(JSON.parse(await readFile(f.path, 'utf8'))).toMatchObject({ pending: [], uncertain: true });
+    await expect(f.acquire('b')).rejects.toThrow('reconciliation');
+    expect(f.execute).not.toHaveBeenCalled();
+  });
+
+  it('clears a successful local mutation and preserves a thrown error after dispatch', async () => {
+    const f = await fixture();
+    await f.broker.withLocalControl(async () => { markDesktopDispatch(); });
+    expect(f.broker.coordination().completion_unknown).toBe(false);
+    const failure = new Error('acknowledgement lost');
+    await expect(f.broker.withLocalControl(async () => {
+      markDesktopDispatch();
+      throw failure;
+    })).rejects.toBe(failure);
+    expect(JSON.parse(await readFile(f.path, 'utf8'))).toMatchObject({ pending: [], uncertain: true });
+    const restarted = new DeviceBroker(f.path, async () => {}, () => true);
+    await restarted.start();
+    await expect(restarted.withLocalControl(f.execute)).rejects.toThrow('reconciliation');
+    expect(f.execute).not.toHaveBeenCalled();
   });
 
   it('requires reconciliation on a local-only restart after an interrupted callback', async () => {

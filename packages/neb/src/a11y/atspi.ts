@@ -4,6 +4,7 @@ import { ApiError, unsupported } from '../errors.js';
 import type { Desktop } from '../desktop.js';
 import { getProperty, parseWindowId } from '../x11/windows.js';
 import { withSpan } from '../tracing.js';
+import { markDesktopDispatch } from '../device/dispatch.js';
 
 type Ref = [string, string]; // [bus name, object path]
 
@@ -164,6 +165,7 @@ export class A11y {
         // Reads and the slot queue may have outlived an unlocked session.
         if (this.checkSession) await this.checkSession();
         if (this.bus !== bus) throw new ApiError('stale_snapshot', 'the AT-SPI bus changed; fetch the tree again');
+        markDesktopDispatch();
       }
       let timer: NodeJS.Timeout | undefined;
       const reply = await Promise.race([
