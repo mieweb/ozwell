@@ -29,7 +29,7 @@ export async function installedDownloads(dir?: string): Promise<DownloadTarget[]
 
 const nodeHelp = 'Install Node.js 24 or newer with npm from https://nodejs.org/, then run setup again from a terminal.';
 const interactiveHelp = 'Open a terminal on the device you want to share and run setup there.';
-const npxArgs = '--yes --package=./neb.tgz neb --pairing-link-file ./pairing.txt';
+const npxArgs = '--yes ./neb.tgz --pairing-link-file ./pairing.txt';
 const posixPrerequisites = `if ! command -v npx >/dev/null || ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
     echo '${nodeHelp}' >&2
     exit 1

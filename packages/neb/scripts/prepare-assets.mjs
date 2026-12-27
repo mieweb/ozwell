@@ -1,12 +1,12 @@
-import { cp } from 'node:fs/promises';
+import { chmod, cp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { findPackageJSON } from 'node:module';
+import { dirname, join } from 'node:path';
 
+await chmod(new URL('../dist/neb/cli.js', import.meta.url), 0o755);
 await cp(new URL('../src/web/static/', import.meta.url), new URL('../dist/web/static/', import.meta.url), { recursive: true });
 
 // Include license text for the runtime packages used by the standalone builds.
 // Other npm dependencies keep their own notice files in the bundled node_modules.
-const { findPackageJSON } = await import('node:module');
-const { dirname, join } = await import('node:path');
-const { readFile, readdir, writeFile } = await import('node:fs/promises');
 const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url)));
 const notices = ['Third-party notices for Neb', '', 'The browser preview is distributed under the Neb project license.'];
 for (const name of Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).sort()) {

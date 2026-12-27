@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { DownloadTarget } from './pairing-installer.ts';
+import { pairingLink, type DownloadTarget } from './pairing-installer.ts';
 
 export function browserGuides(version: string): string {
   const commit = /\.g([a-f0-9]{7,40})$/.exec(version)?.[1];
@@ -116,13 +116,13 @@ export function browserPairing(
   origin: string, pairing: { token: string; expires_at: number }, downloads: readonly DownloadTarget[], hasCliArchive: boolean, registryCli: boolean,
 ): string {
   const path = `/pair/${pairing.token}`;
-  const url = origin.replaceAll("'", '%27') + path;
+  const url = pairingLink(origin, pairing.token);
   const expires = new Date(pairing.expires_at).toISOString();
   function command(id: string, label: string, value: string) {
     return `<div class="command"><strong>${label}</strong><pre><code id="${id}">${escapeHtml(value)}</code></pre>
       <button type="button" class="link-button copy" data-copy="${id}" aria-label="Copy ${label} command">Copy command</button></div>`;
   }
-  const npx = registryCli ? "npx ozwell neb" : `npx --package='${url}/neb.tgz' neb`;
+  const npx = registryCli ? "npx ozwell neb" : `npx "${url}/neb.tgz"`;
   return page('Add device · Ozwell Orchestrator', `
     <header><h1>Add device</h1>
       <p class="lead">Use one option on the computer you want to share. This private link pairs one device to your account. It expires in three minutes, at <time datetime="${expires}">${expires.slice(11, 19)} UTC</time>.</p>
@@ -141,7 +141,7 @@ export function browserPairing(
     ${hasCliArchive || registryCli ? `<section class="panel"><h2>${downloads.length ? 'Or use a terminal' : 'Use a terminal'}</h2>
       <p>These commands use an existing installation of Node.js 24 or newer and npm.</p>
       ${hasCliArchive ? command('curl-command', 'curl (macOS and Linux)', `curl -fsS '${url}' | sh`) : ''}
-      ${command('npx-command', 'npx', `${npx} '${url}'`)}
+      ${command('npx-command', 'npx', `${npx} "${url}"`)}
       <p id="copy-status" role="status"></p>
     </section>` : ''}
     <p class="virtual"><a class="button" href="/#devices">OK</a></p>

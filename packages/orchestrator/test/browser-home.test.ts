@@ -193,7 +193,7 @@ describe('Orchestrator browser home', () => {
     expect(page.body.indexOf('ozwell-neb-windows-x64.exe')).toBeLessThan(page.body.indexOf('id="npx-command"'));
     expect(page.body).toContain('sh ./ozwell-neb-linux-x64.sh');
     expect(page.body).not.toMatch(/\.zip|extract the/i);
-    expect(page.body).toContain(`npx ozwell neb &#39;${url}&#39;`);
+    expect(page.body).toContain(`npx ozwell neb &quot;${url}&quot;`);
     expect(page.body).toContain(`curl -fsS &#39;${url}&#39; | sh`);
     expect(page.body).toContain('href="/#devices">OK</a>');
     const script = /<script>([\s\S]+?)<\/script>/.exec(page.body)![1];
@@ -246,7 +246,7 @@ describe('Orchestrator browser home', () => {
     const { app } = await server({ nebPackagePath: '/test/neb.tgz', nebNpmPairingAvailable: false });
     fetchSession.mockImplementation(async () => Response.json({ user: 'owner' }));
     const page = await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie, origin: options.publicUrl! } });
-    expect(page.body).toMatch(/npx --package=&#39;https:\/\/orch[.]example\/pair\/[\w-]{43}\/neb[.]tgz&#39; neb/);
+    expect(page.body).toMatch(/npx &quot;https:\/\/orch[.]example\/pair\/[\w-]{43}\/neb[.]tgz&quot; /);
   });
 
   it('does not offer an unavailable installer when neither CLI source is configured', async () => {
