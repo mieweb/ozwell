@@ -14,6 +14,17 @@ function provider(create: (opts: CreateOptions) => Promise<Computer>): Provider 
 }
 
 describe('managed desktop enrollment', () => {
+  it('validates the requested hostname label before reserving an invitation or calling the provider', async () => {
+    const store = new DeviceStore(':memory:');
+    const reserve = vi.spyOn(store, 'issueManagedEnrollment');
+    const plugin = provider(vi.fn());
+    try {
+      await expect(createManagedComputer(plugin, { owner: { id: 'owner' }, id: 'vm-' }, store, 'https://example.test')).rejects.toThrow(/DNS label/);
+      expect(reserve).not.toHaveBeenCalled();
+      expect(plugin.create).not.toHaveBeenCalled();
+    } finally { store.close(); }
+  });
+
   it.each(['pending', 'enrolled', 'missing fence'])('rechecks managed routing after a stale direct call (%s)', async state => {
     const old = { id: 'vm', owner: 'alice', status: 'running', stopped: false, internalUrl: 'https://old.test', token: 'old' };
     const cache = new ComputerCache();

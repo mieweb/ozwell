@@ -5,7 +5,7 @@ import { InstanceClient } from '../src/instance-client.ts';
 import { Metrics } from '../src/metrics.ts';
 import { proxiedTools, type ToolDef } from '../src/mcp.ts';
 import { providerFromUri, registerProvider } from '../src/providers/index.ts';
-import { generateId, type Computer, type Provider } from '../src/providers/types.ts';
+import { createId, generateId, validId, type Computer, type Provider } from '../src/providers/types.ts';
 
 const PSK = 'orchestrator-psk';
 const catalog: ToolDef[] = [
@@ -342,7 +342,18 @@ describe('providers', () => {
     await expect(providerFromUri('nope://x', { ORCHESTRATOR_PROVIDER_MODULE: new URL('./fixtures/test-provider.mjs', import.meta.url).href })).rejects.toThrow(/no provider for scheme "nope"/);
   });
   it('generates DNS-label ids', () => {
-    for (let i = 0; i < 50; i++) expect(generateId()).toMatch(/^[a-z][a-z0-9-]{0,62}$/);
+    for (let i = 0; i < 50; i++) expect(validId(generateId())).toBe(true);
+    expect(generateId('x'.repeat(52))).toHaveLength(63);
+    for (const prefix of ['', '-x', 'BAD', 'x'.repeat(53)]) expect(() => generateId(prefix)).toThrow(/DNS label/);
+  });
+  it('limits requested IDs to one lowercase DNS label with alphanumeric ends', () => {
+    const owner = { id: 'owner' };
+    for (const id of ['0', 'x', 'vm-1', 'a--b', '9' + '-'.repeat(61) + 'z']) {
+      expect(createId({ owner, id })).toBe(id);
+    }
+    for (const id of ['', 'vm-', '-vm', 'bad.name', 'x'.repeat(64), 'x'.repeat(62) + '-']) {
+      expect(() => createId({ owner, id })).toThrow(/DNS label/);
+    }
   });
   it('proxiedTools leaves the catalog untouched', () => {
     proxiedTools(catalog);

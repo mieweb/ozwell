@@ -144,6 +144,7 @@ describe('admin CLI: arguments and exit codes', () => {
     expect(await h.run('list', '--bogus')).toBe(2);
     expect(await h.run('create')).toBe(2); // --user required
     expect(await h.run('create', '--user', 'u', '--id', 'Bad_Id')).toBe(2);
+    expect(await h.run('create', '--user', 'u', '--id', 'vm-')).toBe(2);
     expect(await h.run('delete')).toBe(2); // no selection
     expect(await h.run('delete', '--all', '--user', 'x')).toBe(2); // two selections
     expect(await h.run('update', '--all', '--parallel', '0')).toBe(2);
