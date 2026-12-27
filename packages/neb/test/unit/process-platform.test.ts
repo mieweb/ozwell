@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { renameSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,6 +42,28 @@ it.skipIf(process.platform === 'win32')('runs a literal Linux job executable wit
     const id = await jobs.start({ command, shell: false, env, ...options });
     expect(await jobs.wait(id, 5000)).toMatchObject({ state: 'exited', exit_code: 0, stdout: 'literal 0' });
   }
+});
+
+it.each(['linux', 'node'])('observes the %s completion record published as the worker exits', async worker => {
+  const jobsRoot = join(root, 'finish-' + worker);
+  const id = 'j-000000000000', pid = 2 ** 22 - 2;
+  const dir = join(jobsRoot, id);
+  const node = worker === 'node';
+  const record = join(dir, node ? 'receipt.json' : 'exit');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'meta.json'), JSON.stringify({ id, command: 'fixture', started: Date.now(), pid, worker: node ? 'node' : undefined }));
+  await writeFile(join(dir, 'stdout'), 'done');
+  await writeFile(record + '.tmp', node ? JSON.stringify({ state: 'exited', exit_code: 124, finished: Date.now() }) : '0\n');
+  const kill = process.kill.bind(process);
+  const probe = vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
+    if (target !== pid || signal !== 0) return kill(target, signal);
+    // Publish the receipt immediately before the first observation of a dead PID.
+    renameSync(record + '.tmp', record);
+    throw Object.assign(new Error('exited'), { code: 'ESRCH' });
+  });
+  try {
+    expect(await new Jobs(jobsRoot, undefined).wait(id, 0)).toMatchObject({ state: 'exited', exit_code: node ? 124 : 0, stdout: 'done' });
+  } finally { probe.mockRestore(); }
 });
 
 describe('Windows process command boundaries', () => {

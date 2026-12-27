@@ -287,6 +287,10 @@ export class Jobs {
     const meta = JSON.parse(await readFile(join(dir, 'meta.json'), 'utf8').catch((e) => {
       throw e.code === 'ENOENT' ? new ApiError('target_unavailable', `no job ${id}`) : e;
     }));
+    // Both wrappers publish completion atomically before exiting. Sample the
+    // PID first so we can't combine an earlier missing record with a later
+    // dead worker. A published result always takes precedence over liveness.
+    const workerAlive = alive(meta.pid);
     const exitText = await readFile(join(dir, 'exit'), 'utf8').catch(() => null);
     const receipt: JobReceipt | null = meta.worker === 'node'
       ? await readFile(join(dir, 'receipt.json'), 'utf8').then((text) => JSON.parse(text), () => null) : null;
@@ -302,7 +306,7 @@ export class Jobs {
     } else {
       // A cancellation request is not completion evidence if the Node worker
       // disappeared before persisting its receipt; its children may still live.
-      state = alive(meta.pid) ? 'running' : meta.worker === 'node' ? 'lost' : cancelled ? 'cancelled' : 'lost';
+      state = workerAlive ? 'running' : meta.worker === 'node' ? 'lost' : cancelled ? 'cancelled' : 'lost';
     }
     const [o, e] = await Promise.all([
       this.readFrom(join(dir, 'stdout'), offsets.stdout ?? 0, state === 'running'),
