@@ -19,8 +19,8 @@ when moving from oauth2-proxy. [Configure browser sign-in](../../docs/orchestrat
 
 Click **Add device** to generate a three-minute pairing link. On the computer
 you want to share, double-click the Windows `.exe`, open **Connect Neb** in the
-macOS `.dmg`, or run the Linux `.sh` with `sh`. The downloads include their runtime. The dashboard also
-offers curl and npx commands for people who already use Node.js.
+macOS `.dmg`, or run the Linux `.sh` with `sh`. The downloads include their runtime.
+Servers with the Neb archive also offer curl and npx commands for Node.js users.
 Choose what to share, keep Neb running, and click **OK** to see your device.
 [Neb quickstart](../../docs/neb.md#add-a-device)
 
@@ -30,7 +30,8 @@ Once the package is published to npm, use your public hostname in this command.
 sudo npx --yes @mieweb/ozwell-orchestrator setup --public-url https://orchestrator.example.com
 ```
 
-To try this branch before publication, use the CI tarball or pack the checkout.
+Before publication, download the `ozwell-orchestrator-npm` artifact from a
+successful **Test** run for a trusted commit or pack both components locally.
 [Linux installation and verification](../../docs/orchestrator.md#install-the-linux-system-service)
 
 - [Orchestrator guide](../../docs/orchestrator.md): architecture, standalone setup,

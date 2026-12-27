@@ -26,7 +26,8 @@ the [orchestrator guide](orchestrator.md).
 
    The Windows launcher is currently unsigned. Windows SmartScreen or an organization’s application policy may flag or block it.
 
-   If you already use Node.js 24+ and npm, the dashboard also offers curl and npx commands.
+   If you already use Node.js 24+ and npm, you can use the curl or npx commands
+   [enabled by your Orchestrator](orchestrator.md#enroll-and-connect-a-device).
 
 3. Keep Neb running and click **OK** in the browser to see the device list. **Online** means the device has connected. If the link expires before you finish, click **Add device** again.
 

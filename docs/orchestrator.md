@@ -97,27 +97,28 @@ sudo npm install -g @mieweb/ozwell-orchestrator
 sudo ozwell-orchestrator setup --public-url https://orchestrator.example.com
 ```
 
-**Before the first npm release**, download the `ozwell-orchestrator-npm`
-artifact from the pull request's successful CI run. Extract
-`ozwell-orchestrator.tgz` from the artifact ZIP. GitHub releases built with
-this workflow also attach `ozwell-orchestrator.tgz` directly. For a release
-that lists this asset, substitute its tag for `vX.Y.Z` in the following command.
+**Before the first npm release**, choose a trusted commit and open its successful
+**Test** run in GitHub Actions. Download the `ozwell-orchestrator-npm` artifact
+and extract `ozwell-orchestrator.tgz` from the ZIP. The Linux job checks that
+the package contains the same Neb archive used in its pairing test.
+
+To build locally, start in the root of a clean checkout. Pack Neb first so
+Orchestrator can include it at `downloads/neb.tgz`.
 
 ```bash
-sudo npx --yes --package=https://github.com/mieweb/ozwell/releases/download/orchestrator-vX.Y.Z/ozwell-orchestrator.tgz ozwell-orchestrator setup --public-url https://orchestrator.example.com
-```
-
-To build the same package locally instead, run these commands in the repository
-root on a development machine. The resulting tarball includes the version in
-its filename.
-
-```bash
-npm ci --prefix packages/orchestrator
+set -e
+npm ci
+npm ci --prefix packages/orchestrator --workspaces=false
 pack_dir="$(mktemp -d)"
+npm pack --workspace @mieweb/neb --pack-destination "$pack_dir"
+mkdir -p packages/orchestrator/downloads
+mv "$pack_dir"/mieweb-neb-*.tgz packages/orchestrator/downloads/neb.tgz
 npm pack ./packages/orchestrator --pack-destination "$pack_dir"
+mv "$pack_dir"/mieweb-ozwell-orchestrator-*.tgz "$pack_dir/ozwell-orchestrator.tgz"
+echo "$pack_dir/ozwell-orchestrator.tgz"
 ```
 
-Copy the `.tgz` to the Linux server and pass its absolute path to
+Copy `ozwell-orchestrator.tgz` to the Linux server and pass its absolute path to
 `npx`. This example assumes the file is at `/tmp/ozwell-orchestrator.tgz`.
 
 ```bash
@@ -214,8 +215,8 @@ connector state at the new origin.
 
 ### Browser sign-in with OpenID Connect
 
-In device mode, Orchestrator signs a person into the dashboard at `/` and the
-bundled Neb download at `/downloads/neb.tgz`. The identity provider authenticates
+In device mode, Orchestrator signs a person into the dashboard at `/`. The same
+session protects `/downloads/neb.tgz` when the archive is present. The identity provider authenticates
 the person and applies its access and MFA policies. Orchestrator verifies the
 result and lists devices for that owner. Management and MCP clients continue to
 use the operator credential. Neb uses its enrollment credential and device key.
@@ -344,12 +345,20 @@ The repository’s Orchestrator Docker image also stages these files at build ti
 ### Enroll and connect a device
 
 1. Sign in and click **Add device**. The dashboard creates a single-use link for your account, valid for three minutes.
-2. Download the launcher on the target device. On Windows, double-click the `.exe`. On macOS, open the `.dmg`, then **Connect Neb**. Confirm your Orchestrator address and sharing choices in the app. On Linux, run the downloaded `.sh` with `sh`. The downloads include the runtime and the dependencies for that platform. Choose what to share and keep Neb running. The same page offers optional curl and npx commands for computers that already have Node.js 24+ and npm.
+2. Download the launcher on the target device. On Windows, double-click the `.exe`. On macOS, open the `.dmg`, then **Connect Neb**. Confirm your Orchestrator address and sharing choices in the app. On Linux, run the downloaded `.sh` with `sh`. The downloads include the runtime and the dependencies for that platform. Choose what to share and keep Neb running.
 3. Click **OK** to return to your devices. The device shows **Online** once it has connected. To connect another device or replace an expired link, click **Add device** again.
 
 Treat the setup link and its downloads as private. Anyone with an unused link can enroll one device to its owner. The link stays valid when you download a launcher. Neb redeems it when it registers the device. Configure reverse proxies and request logging to omit the full path for `/pair/*`.
 
-By default, the dashboard uses the CLI bundled with this Orchestrator for its npx command. If your npm registry serves an `ozwell` release with positional pairing links, set `ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE=true` to show `npx ozwell neb '<pairing-url>'`.
+On devices with Node.js 24+ and npm, you can also use the dashboard's terminal commands.
+The curl and bundled npx options require a Neb package archive. The Orchestrator
+npm package includes it. For Docker or a source checkout, make the matching
+Neb tarball readable by the service and set `ORCHESTRATOR_NEB_PACKAGE_PATH`
+to its absolute path inside the container or host.
+
+If your npm registry serves an `ozwell` release with positional pairing links, set
+`ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE=true` to show `npx ozwell neb '<pairing-url>'`.
+This npx option works even without a local Neb archive.
 
 #### Operator-issued enrollment files
 

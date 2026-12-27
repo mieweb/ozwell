@@ -24,10 +24,10 @@ jobs:
       - run: npm run typecheck --workspace @mieweb/neb
       - if: runner.os == 'Linux'
         run: npm test --workspace @mieweb/neb
-      - name: Exercise native file sharing and command output on macOS and Windows
+      - name: Exercise private token creation, file sharing and command output on macOS and Windows
         if: runner.os != 'Linux'
         working-directory: packages/neb
-        run: npm exec --offline -- vitest run test/unit/shared-files.test.ts test/unit/process-output.test.ts
+        run: npm exec --offline -- vitest run test/unit/auth-token.test.ts test/unit/shared-files.test.ts test/unit/process-output.test.ts
       - run: npm ci --prefix packages/orchestrator --workspaces=false
       - run: npm --prefix packages/orchestrator run build
       - run: npm --prefix packages/orchestrator run typecheck
@@ -47,6 +47,7 @@ jobs:
           cd "$RUNNER_TEMP/installed"
           npm init -y
           npm install --no-audit --no-fund "$RUNNER_TEMP"/bundles/*.tgz
+          cmp "$RUNNER_TEMP"/bundles/mieweb-neb-*.tgz node_modules/@mieweb/ozwell-orchestrator/downloads/neb.tgz
           # Resolve both the type declarations and runtime helpers from the installed package.
           cat > provider.mts <<'TS'
           import { createId, validId, type Provider } from '@mieweb/ozwell-orchestrator/providers';
@@ -63,3 +64,12 @@ jobs:
           npx --offline neb --help >alias-help.txt
           cmp neb-help.txt alias-help.txt
           node "$GITHUB_WORKSPACE/scripts/check-packed-pairing.mjs"
+      - name: Stage the tested Orchestrator package for download
+        if: runner.os == 'Linux'
+        run: cp "$RUNNER_TEMP"/bundles/mieweb-ozwell-orchestrator-*.tgz "$RUNNER_TEMP/ozwell-orchestrator.tgz"
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: ozwell-orchestrator-npm
+          path: ${{ runner.temp }}/ozwell-orchestrator.tgz
+          if-no-files-found: error

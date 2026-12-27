@@ -20,9 +20,10 @@ Wave one delivers a testable path from one orchestrator to Linux, macOS and
 Windows computer daemons. Wave two adds OIDC-backed MCP authorization for general
 harnesses, with compatibility testing for VS Code, Codex and Claude Cowork.
 The device-mode browser dashboard already supports sign-in through an OIDC
-provider. It uses a local session for the dashboard and the bundled Neb
-download. **Add device** offers a Windows `.cmd`, macOS `.dmg`, Linux `.sh`, and curl or npx commands
-using a three-minute owner-scoped link. The device shows online after it
+provider. It uses a local session for the dashboard and any bundled Neb
+download. **Add device** offers the configured Windows `.exe`, macOS `.dmg`,
+Linux `.sh` and terminal options through a three-minute owner-scoped link.
+The device shows online after it
 registers and connects. MCP and management routes still use the operator credential.
 
 The shared Neb runtime is independently versioned and embedded in the virtual appliance. **ozwell-computer**
