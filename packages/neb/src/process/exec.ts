@@ -44,8 +44,9 @@ function run(req: ExecRequest, display: string | undefined, onChunk?: (c: ExecCh
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const useShell = req.shell ?? (!req.args?.length && (process.platform === 'win32' || /[\s|&;<>$`*?]/.test(req.cmd)));
-    // Own process group so a timeout kills the whole tree, not just the shell.
-    const opts = { cwd: req.cwd, env: { ...process.env, ...(display ? { DISPLAY: display } : {}), ...req.env }, detached: true, windowsHide: true };
+    // POSIX cancellation signals the process group. Windows uses taskkill /T
+    // and needs redirected PowerShell streams to remain attached.
+    const opts = { cwd: req.cwd, env: { ...process.env, ...(display ? { DISPLAY: display } : {}), ...req.env }, detached: process.platform !== 'win32', windowsHide: true };
     const command = commandPlan(req.cmd, req.args, useShell);
     const child = spawn(command.file, command.args, opts);
     let out = '', err = '', size = 0, truncated = false, timedOut = false;

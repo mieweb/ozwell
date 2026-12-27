@@ -112,10 +112,13 @@ describe.runIf(process.platform === 'win32')('Windows PowerShell execution', () 
     await expect(runCommand({ cmd: 'Get-Location', shell: false }, undefined)).rejects.toMatchObject({ reason: 'path_not_found' });
   }, 30_000);
 
-  it('emits UTF-8 without a BOM for both immediate and detached commands', async () => {
+  it.each(['immediate', 'background'])('emits UTF-8 without a BOM for %s commands', async mode => {
     const command = "[Console]::Write('漢字😀 ' + $OutputEncoding.CodePage); [Console]::Error.Write('café')";
     const expected = { exit_code: 0, stdout: '漢字😀 65001', stderr: 'café' };
-    expect(await runCommand({ cmd: command }, undefined)).toMatchObject(expected);
+    if (mode === 'immediate') {
+      expect(await runCommand({ cmd: command }, undefined)).toMatchObject(expected);
+      return;
+    }
     const jobs = new Jobs(await directory(), undefined);
     const id = await jobs.start({ command, timeout_ms: 15_000 });
     expect(await jobs.wait(id, 20_000)).toMatchObject({ ...expected, state: 'exited' });
