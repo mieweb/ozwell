@@ -45,8 +45,11 @@ export function authenticate(token: string, req: Pick<FastifyRequest, 'headers' 
 
 /** Remove `token` (and signed-URL `sig`) from a URL for logging. */
 export function redactUrl(url: string): string {
-  if (!/[?&](token|sig)=/.test(url)) return url;
-  const u = new URL(url, 'http://x');
+  if (!url.includes('?')) return url;
+  // Match the decoded keys used by authentication, including duplicate spellings.
+  const u = URL.parse(url, 'http://x');
+  if (!u) return '[invalid URL]';
+  if (!u.searchParams.has('token') && !u.searchParams.has('sig')) return url;
   for (const k of ['token', 'sig']) if (u.searchParams.has(k)) u.searchParams.set(k, 'REDACTED');
   return u.pathname + u.search;
 }

@@ -35,6 +35,8 @@ export class ScreenshotRegistry {
   private map = new Map<string, ScreenshotEntry>();
   constructor(private max = 64, private ttlMs = 120_000) {}
 
+  clear() { this.map.clear(); }
+
   add(e: Omit<ScreenshotEntry, 'id' | 'createdAt'>, now = Date.now()): ScreenshotEntry {
     const entry: ScreenshotEntry = { ...e, id: ulid(now), createdAt: now };
     this.map.set(entry.id, entry);

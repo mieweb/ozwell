@@ -52,6 +52,23 @@ function fixture(physical = true) {
 }
 
 describe('X11 screenshot admission', () => {
+  it('invalidates full-screen screenshot IDs when a same-size X display replaces the connection', async () => {
+    const { desktop } = fixture();
+    const { entry } = await desktop.screenshot();
+    const replacement = fixture();
+    const next = replacement.desktop.x.require();
+    expect(next.geometryEpoch).toBe(entry.geometryEpoch);
+    expect(entry.root).toEqual({ width: next.width, height: next.height });
+    desktop.x.emit('down');
+    vi.mocked(desktop.x.require).mockReturnValue(next);
+    desktop.x.emit('session', next);
+    const click = (screenshot_id: string) => desktop.pointerAction({ action: 'click', x: 1, y: 1, screenshot_id });
+    await expect(click(entry.id)).rejects.toMatchObject({ reason: 'stale_geometry' });
+    expect(replacement.events).toEqual([]);
+    await click((await desktop.screenshot()).entry.id);
+    expect(replacement.events).toContain('button-down:1');
+  });
+
   it('blocks a locked physical desktop before capture', async () => {
     const { desktop, getImage, lock } = fixture();
     lock();

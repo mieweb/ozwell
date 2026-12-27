@@ -80,6 +80,8 @@ export class Desktop implements DesktopBackend {
     this.x.on('session', (s: XSession) => { m.xConnected.set(1); this.attach(s); });
     this.x.on('down', () => {
       m.xConnected.set(0);
+      // A replacement XSession can have the same size and geometry epoch.
+      this.registry.clear();
       this.ctlCache?.windows.dispose();
       this.ctlCache?.clipboard.dispose();
       this.ctlCache = null;

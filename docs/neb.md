@@ -107,6 +107,11 @@ An enabled shell has the account's authority and can access other files or appli
 and desktop APIs. It can also launch programs independently of the native
 app-launch/open routes, which are unsupported on macOS and Windows.
 
+Read live output continuously from `POST /api/v1/exec?stream=1` and
+`/api/v1/pty`. If the outgoing queue would exceed 1 MiB, Neb disconnects
+the slow reader and stops the command or terminal. For a command that needs
+to outlive the HTTP client, use `wait_ms` and poll the returned job ID.
+
 With desktop unshared, Neb does not import/start the native desktop SDK, connect
 to X11, probe the graphical session or capture the screen. Shell and file APIs
 remain independently available when shared, including while the desktop is
@@ -181,11 +186,11 @@ The availability fields describe exported APIs, not account isolation.
 Desktop calls fail closed when session evidence cannot establish availability;
 Neb does not unlock a screen, switch users or operate a login/secure desktop.
 
-The native input queue serializes individual operations, not a complete
-experiment. The reverse-channel broker reserves one daemon's desktop. Different
-connector state files create separate ledgers: daemons exposing the same OS
-session through different identities do not share a reservation. Direct local
-API access is also outside that reverse-channel lease. Host-wide arbitration and
+The native input queue serializes individual operations. The broker reserves
+one daemon's desktop. An active remote lease or unresolved desktop work blocks
+local HTTP and MCP desktop commands on that daemon. Different connector state
+files create separate ledgers, so daemons exposing the same OS session through
+different identities do not share a reservation. Host-wide arbitration and
 shared instrument leases require further work described in the
 [orchestrator roadmap](../packages/orchestrator/plan.md). Establish one instrument
 authority before exposing one microscope through multiple sessions.
@@ -527,14 +532,21 @@ not a Wayland backend. Neb rejects `--spawn-xvfb`, disabled authentication and
 external VNC proxy configuration. Use `ozwell-computer` for the separate virtual
 desktop workflow. Run Neb under the OS user who owns the shared resources.
 
-For a shared actual desktop, Neb queries `loginctl show-session` for
-`XDG_SESSION_ID` (or `self`), active state, explicit unlocked state and the login
-timestamp. Missing or ambiguous evidence returns `unknown` and blocks desktop
-calls, including when Neb itself runs in a container. A container's X connection
-alone does not establish that the host desktop is unlocked. Linux hosts without
-usable logind session evidence need further integration before desktop control
-can be admitted. Shell/files-only policies avoid the X connection and graphical
-session probe.
+For a shared physical desktop, Neb uses [`loginctl`](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html)
+to list logins and find the unique `Type=x11` session for the configured local
+display. `--display` takes precedence over `NEB_DISPLAY`, then `DISPLAY`. Screen
+suffixes such as `:2.0` identify the same server as `:2`. Neb checks the login's
+numeric owner against its own UID, records the login timestamp and requires
+`Active=yes` and `LockedHint=no`. An unlocked SSH login cannot establish the
+state of the graphical desktop. Forwarded display names such as `localhost:10.0`,
+missing logind evidence and ambiguous matches return `unknown` and block desktop
+calls, including inside containers.
+
+[Ubuntu's GNOME session uses Wayland exclusively starting with Ubuntu 25.10](https://discourse.ubuntu.com/t/ubuntu-25-10-drops-support-for-gnome-on-xorg/62538).
+XWayland can set `DISPLAY` for X11 applications while logind reports
+`Type=wayland`. Neb requires a native X11 login with a matching `Display` for
+desktop control. Sharing only shell or files skips the graphical session probe
+and X connection.
 
 Neb's `/` page uses the session-checked screenshot API on Linux too. Physical Neb disables long-lived VNC connections. For each desktop action the daemon checks the current OS session. Local HTTP, signed previews, and local MCP share the connector’s desktop lease authority. An explicitly shared shell runs as the provisioning user and retains that account’s OS permissions.
 
