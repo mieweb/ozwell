@@ -162,6 +162,18 @@ describe('Orchestrator browser home', () => {
     expect(issue).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the matching launch instructions for older Mac images', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ozwell-legacy-mac-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(join(dir, 'neb-macos.dmg'), 'legacy image');
+    await copyFile(new URL('./fixtures/mac-image/neb-macos-layout.json', import.meta.url), join(dir, 'neb-macos-layout.json'));
+    const { app } = await server({ nebInstallerDir: dir });
+    fetchSession.mockImplementation(async () => Response.json({ user: 'owner' }));
+    const page = await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie, origin: options.publicUrl! } });
+    expect(page.body).toContain('double-click <strong>Connect Neb</strong>');
+    expect(page.body).not.toContain('Ozwell Connect');
+  });
+
   it('offers downloads first, copies the displayed commands, and requires a pending link for every setup file', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ozwell-neb-pair-'));
     onTestFinished(() => rm(dir, { recursive: true, force: true }));
@@ -170,7 +182,8 @@ describe('Orchestrator browser home', () => {
     await writeFile(nebPackagePath, archive);
     const macFixture = new URL('./fixtures/mac-image/', import.meta.url);
     await writeFile(join(dir, 'neb-macos.dmg'), gunzipSync(await readFile(new URL('neb-macos.dmg.gz', macFixture))));
-    await copyFile(new URL('neb-macos-layout.json', macFixture), join(dir, 'neb-macos-layout.json'));
+    const layout = JSON.parse(await readFile(new URL('neb-macos-layout.json', macFixture), 'utf8'));
+    await writeFile(join(dir, 'neb-macos-layout.json'), JSON.stringify({ ...layout, app: 'Ozwell Connect' }));
     for (const file of ['neb-windows-x64.exe', 'neb-linux-x64.sh', 'neb-windows-arm64.exe', 'neb-linux-arm64.sh'])
       await writeFile(join(dir, file), 'standalone test fixture');
     const logs: string[] = [];
@@ -192,6 +205,9 @@ describe('Orchestrator browser home', () => {
       expect(page.body).toContain(`href="${path}${suffix}" download="${filename}"`);
     expect(page.body.indexOf('ozwell-neb-windows-x64.exe')).toBeLessThan(page.body.indexOf('id="npx-command"'));
     expect(page.body).toContain('sh ./ozwell-neb-linux-x64.sh');
+    expect(page.body).toContain('Drag <strong>Ozwell Connect</strong> to <strong>Applications</strong>');
+    expect(page.body).toContain('Keep the disk image open');
+    expect(page.body).not.toContain('Connect Neb</strong>');
     expect(page.body).not.toMatch(/\.zip|extract the/i);
     expect(page.body).toContain(`npx ozwell neb &quot;${url}&quot;`);
     expect(page.body).toContain(`curl -fsS &#39;${url}&#39; | sh`);

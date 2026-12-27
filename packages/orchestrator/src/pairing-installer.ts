@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { macPairingImage } from './mac-pairing-image.ts';
@@ -11,7 +11,7 @@ export const downloadTargets = [
   { route: 'linux', platform: 'linux', arch: 'x64', file: 'neb-linux-x64.sh', label: 'Linux x64 (.sh)' },
   { route: 'linux-arm64', platform: 'linux', arch: 'arm64', file: 'neb-linux-arm64.sh', label: 'Linux ARM64 (.sh)' },
 ] as const;
-export type DownloadTarget = typeof downloadTargets[number];
+export type DownloadTarget = typeof downloadTargets[number] & { readonly guidedSetup?: boolean };
 
 export async function installedDownloads(dir?: string): Promise<DownloadTarget[]> {
   if (!dir) return [];
@@ -24,7 +24,23 @@ export async function installedDownloads(dir?: string): Promise<DownloadTarget[]
   }
   const found = await Promise.all(downloadTargets.map(async target =>
     await present(target.file) && (target.platform !== 'macos' || await present('neb-macos-layout.json'))));
-  return downloadTargets.filter((_, i) => found[i]);
+  const installed: DownloadTarget[] = [];
+  for (const [index, target] of downloadTargets.entries()) {
+    if (!found[index]) continue;
+    if (target.platform !== 'macos') {
+      installed.push(target);
+      continue;
+    }
+    // Older release images run Connect Neb from the mounted disk. Only the
+    // Ozwell Connect image supports installation and a separate invitation.
+    const layout = await readFile(join(directory, 'neb-macos-layout.json'), 'utf8');
+    try {
+      installed.push({ ...target, guidedSetup: JSON.parse(layout)?.app === 'Ozwell Connect' });
+    } catch {
+      // A malformed layout can't be personalized. Keep the other downloads.
+    }
+  }
+  return installed;
 }
 
 const nodeHelp = 'Install Node.js 24 or newer with npm from https://nodejs.org/, then run setup again from a terminal.';

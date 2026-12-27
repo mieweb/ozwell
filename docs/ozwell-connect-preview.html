@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Ozwell Connect · Mac setup walkthrough</title>
+<style>
+* { box-sizing: border-box }
+:root { --ink: #102e30; --muted: #486366; --green: #076953; --accent: #087b62 }
+body { margin: 0; color: var(--ink); font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; background: #eff4f2 }
+button, input { font: inherit; cursor: pointer }
+button { color: inherit; background: transparent; border: none }
+button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px solid #1361ba; outline-offset: 3px }
+button:hover { background: #dcece6 }
+svg { flex-shrink: 0; vertical-align: middle }
+main { max-width: 1344px; margin: auto; padding: clamp(8px, 2.5vw, 32px) }
+.player { border-radius: 22px; overflow: hidden; box-shadow: 0 18px 55px #1239281c, 0 0 0 1px #21463e18; background: white }
+#viewport { position: relative; overflow: hidden; aspect-ratio: 16 / 9 }
+#stage { position: absolute; width: 1280px; height: 720px; overflow: hidden; transform-origin: 0 0; background: #d6e9e6; user-select: none }
+.wallpaper { position: absolute; inset: 0 }
+.brand, .preview, .guideTop, .toolbar, .settingRow, .productRow, .permission, .tip, .transport, .mockAction, .appStatus { display: flex; align-items: center }
+.brand { gap: 14px; position: absolute; left: 57px; top: 44px; font-size: 25px; letter-spacing: -.7px; font-weight: 680 }
+.brand span { font-size: 21px; letter-spacing: -.35px; font-weight: 470; border-left: 1px solid #446c6b66; padding-left: 18px; margin-left: 4px; color: #325556 }
+.preview { position: absolute; right: 55px; top: 48px; font-size: 17px; gap: 9px; font-weight: 520; color: #244c49 }
+.panel { position: absolute; overflow: hidden; border: 1px solid #ffffffeb; border-radius: 24px;
+  box-shadow: 0 24px 60px -20px #0c373c48, 0 6px 20px -9px #103c4120, 0 0 0 1px #365a571a }
+#window { left: 55px; top: 142px; width: 712px; height: 439px; background: #f7f8f9; color: #202629 }
+.toolbar { height: 68px; padding: 0 25px; gap: 9px; border-bottom: 1px solid #12273112; background: linear-gradient(#ffffffde,#fbfbfccc); position: relative }
+.traffic { display: flex; gap: 9px }
+.traffic i { display: block; width: 14px; height: 14px; border-radius: 100%; background: #ff625b; border: 1px solid #0001 }
+.traffic i:nth-child(2) { background: #ffbf43 }
+.traffic i:nth-child(3) { background: #2bc84b }
+#windowTitle { position: absolute; inset: 0 90px; display: grid; place-items: center; font-size: 20px; font-weight: 600; letter-spacing: -.35px }
+#scene { position: relative; height: 370px }
+.install { height: 100%; position: relative; background: radial-gradient(ellipse at 56% 96%, #deefeb, transparent 70%), #fcfdfd }
+.install .item { width: 232px; position: absolute; top: 78px; text-align: center; font-weight: 550; font-size: 21px; letter-spacing: -.3px }
+#app { left: 68px }
+#folder { right: 68px }
+.item .icon { display: grid; height: 146px; place-items: center; margin-bottom: 8px }
+.item .icon svg, #ghost svg { filter: drop-shadow(0 8px 7px #133c4823) }
+#folder.hover .icon { background: #276ed71a; border-radius: 20px; outline: 3px solid #2a73cf54 }
+#folder.hover .caption { background: #196bd5; border-radius: 5px; padding: 2px 6px; color: white }
+#arrow { position: absolute; top: 120px; left: 288px; width: 131px; color: #42756d }
+#ghost, #copied, #cursor, #ring, #spot { position: absolute; pointer-events: none }
+#ghost, #cursor, #ring, #spot { top: 0; left: 0 }
+#copied { left: 560px; top: 171px; border-radius: 50%; background: #067457; color: white; padding: 8px; box-shadow: 0 0 0 4px #fff }
+#guide { top: 122px; left: 802px; width: 422px; height: 480px; background: #fffffffa; padding: 30px 31px }
+.guideTop { font-size: 15px; letter-spacing: 1.35px; text-transform: uppercase; font-weight: 720; color: var(--green); gap: 12px }
+.guideTop .handle { width: 19px; height: 16px; background: radial-gradient(circle, #668b84 1.45px, transparent 1.8px) 0 0 / 6px 8px; margin-left: auto }
+h1, h2, p { margin: 0 }
+h1 { margin-top: 16px; font-weight: 685; font-size: 33px; line-height: 1.15; letter-spacing: -1.1px }
+#instruction { font-size: 20px; line-height: 1.39; color: #304d50; margin-top: 12px; letter-spacing: -.18px }
+b { font-weight: 650 }
+#details { position: absolute; left: 31px; right: 31px; top: 219px; border-top: 1px solid #dce6e4 }
+.permission { height: 61px; gap: 10px; font-size: 18px; letter-spacing: -.3px; font-weight: 570; border-bottom: 1px solid #e0e8e6 }
+.permission>svg { color: #3f6361 }
+.badge { display: flex; align-items: center; gap: 4px; margin-left: auto; padding: 4px 10px; border-radius: 20px; font-size: 15px; font-weight: 625; letter-spacing: 0; color: #864800; background: #fff0d0 }
+.badge.ok { background: #ddf4e9; color: #086044 }
+.badge.wait { background: #e3ecfa; color: #264f86 }
+.tip { color: #34534f; font-size: 17px; line-height: 1.34; background: #eef5f2; gap: 11px; border-radius: 14px; padding: 16px; margin-top: 20px; letter-spacing: -.15px }
+.tip>svg { color: var(--green) }
+.guideIntro { padding: 18px 0 1px; line-height: 1.3; display: flex; gap: 15px; align-items: center; font-size: 18px }
+.guideIntro span { font-size: 17px; display: block; color: var(--muted); margin-top: 3px }
+.guideIntro>svg { color: #12735c }
+.settings { padding: 29px 37px }
+.settings h2, .share h2, .review h2 { font-size: 26px; font-weight: 665; letter-spacing: -.65px; line-height: 1.25 }
+.settings>p, .share>p { color: #515860; font-size: 18px; margin: 8px 0 21px; line-height: 1.35; min-height: 49px }
+.list { background: #fff; border-radius: 16px; border: 1px solid #d9dde1; overflow: hidden }
+.settingRow { gap: 15px; padding: 22px 23px; font-size: 22px; font-weight: 545; letter-spacing: -.4px }
+.toggle { width: 56px; height: 33px; margin-left: auto; background: #cccdd2; border-radius: 40px; padding: 3px; box-shadow: inset 0 1px 3px #0001 }
+.toggle i { display: block; width: 27px; height: 27px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0003 }
+.add { border-top: 1px solid #dddfe3; display: flex; align-items: center; height: 50px; font-size: 26px; padding: 0 26px; gap: 25px }
+.add span { height: 22px; border-left: 1px solid #d9dcdf; padding-left: 25px; color: #959ca0; line-height: 19px }
+.share { padding: 24px 39px 12px }
+.share>p { min-height: auto; margin: 5px 0 14px }
+.productRow { padding: 15px 20px; gap: 16px; font-size: 20px; font-weight: 550 }
+.productRow p, .appStatus { font-size: 16px; font-weight: 425; color: #535d60; line-height: 1.45 }
+.productRow+.productRow { border-top: 1px solid #e2e5e7 }
+.box { width: 25px; height: 25px; border: 2px solid #b8bcbf; background: #fff; border-radius: 6px; display: grid; place-items: center; flex-shrink: 0 }
+.box svg { visibility: hidden }
+.box.on { background: #0877e3; border-color: #0877e3; color: #fff }
+.box.on svg { visibility: visible }
+.mockAction { border-radius: 12px; height: 44px; padding: 0 22px; background: var(--green); font-size: 18px; font-weight: 575; color: white; gap: 7px; justify-content: center }
+.mockAction.disabled { background: #d9dedf; color: #535f62 }
+.review { text-align: center; padding: 22px 40px }
+.reviewArt { width: 72px; height: 72px; display: grid; place-items: center; border-radius: 50%; color: var(--green); background: #daefe8; margin: 0 auto 13px }
+.review h2 { font-size: 29px }
+.review p { max-width: 505px; margin: 10px auto 18px; font-size: 19px; line-height: 1.4; color: #3a5153 }
+.review .mockAction { width: 204px; margin: 0 auto }
+.appStatus { justify-content: center; margin-top: 16px; gap: 8px }
+.appStatus:before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: #7b8489 }
+#cursor { z-index: 5; filter: drop-shadow(0 2px 1px #0006); transform-origin: top left }
+#ring { width: 80px; height: 80px; border: 4px solid #088362; border-radius: 50%; z-index: 4 }
+#spot { border: 3px solid var(--accent); border-radius: 45px; box-shadow: 0 0 0 6px #00ae8622; z-index: 3 }
+#chapters { position: absolute; left: 56px; right: 56px; bottom: 34px; display: flex; align-items: center; gap: 18px }
+#chapters button { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 18px; letter-spacing: -.18px; font-weight: 570; color: #254d4d; padding: 8px 9px; border-radius: 22px }
+#chapters .number { background: #ffffffbc; font-variant-numeric: tabular-nums; border-radius: 50%; width: 30px; height: 30px; display: grid; place-items: center; font-size: 16px }
+#chapters button[aria-current] { background: #ffffffdf; color: #075d48; padding-right: 18px; box-shadow: 0 2px 6px #183f3811 }
+#chapters button[aria-current] .number { color: white; background: var(--green) }
+#chapters button:hover { background: #fffc }
+#chapters i { flex: auto; height: 1px; background: #254d4d4d }
+.transport { gap: 12px; padding: 12px 20px; font-weight: 550; color: #224446 }
+.transport button { min-width: 42px; height: 42px; display: grid; place-items: center; border-radius: 50% }
+#play { background: var(--green); color: white }
+#play:hover { background: #054d3e }
+#seek { flex: 1; min-width: 36px; height: 32px; accent-color: var(--green) }
+#time { font-size: 14px; font-variant-numeric: tabular-nums }
+details, noscript { color: #254946; max-width: 860px; margin: 20px auto 0; line-height: 1.5 }
+summary { font-weight: 615; cursor: pointer }
+li { margin-bottom: .55em }
+.sr { position: absolute; height: 1px; width: 1px; overflow: hidden; clip-path: inset(50%) }
+#mobile { display: none }
+@media(max-width: 760px) {
+  .transport { gap: 3px; padding: 8px }
+  .transport button { min-width: 36px; height: 36px }
+  #time { font-size: 12px }
+  #mobile { display: block; padding: 8px 18px 20px }
+  #mobileStatus:not(:empty) { margin-top: 12px }
+  #mobileStatus .permission { height: 45px; font-size: 15px; gap: 6px }
+  #mobileStatus .badge { font-size: 14px }
+  #mobileStatus .tip { font-size: 15px; margin-top: 12px; padding: 12px }
+  #mobile strong { display: block; font-size: 19px; margin-bottom: 5px }
+  .player { border-radius: 14px }
+  details { margin: 16px 10px }
+}
+</style>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <linearGradient id="tile" x1=".08" y1="0" x2=".96" y2="1">
+    <stop stop-color="#23a58b"/><stop offset=".55" stop-color="#087868"/><stop offset="1" stop-color="#06483f"/>
+  </linearGradient>
+  <linearGradient id="blueFolder" x2="0" y2="1">
+    <stop stop-color="#8adaff"/><stop offset="1" stop-color="#40a1ed"/>
+  </linearGradient>
+  <symbol id="logo" viewBox="0 0 100 100">
+    <rect x="2" y="2" width="96" height="96" rx="24" fill="url(#tile)"/>
+    <rect x="3" y="3" width="94" height="94" rx="23" stroke="#fff" stroke-opacity=".27" stroke-width="1.5"/>
+    <g transform="rotate(-38 50 50)" stroke-width="7.5" stroke-linecap="round">
+      <path d="M39 25H33a22 22 0 0 0-22 22v6a22 22 0 0 0 22 22h6" stroke="#a5f9d5" transform="translate(7 0)"/>
+      <path d="M61 25h6a22 22 0 0 1 22 22v6a22 22 0 0 1-22 22h-6" stroke="white" transform="translate(-7 0)"/>
+      <path d="M39 50h22" stroke="white"/>
+    </g>
+  </symbol>
+  <symbol id="folderIcon" viewBox="0 0 160 140">
+    <path fill="#2d8bd6" stroke="#388fd2" d="M5 36V19Q5 10 15 10H55Q61 10 69 19L75 24H145Q155 24 155 34V99H5Z"/>
+    <rect x="10" y="30" width="140" height="66" rx="8" fill="white"/>
+    <rect x="4" y="35" width="152" height="94" rx="11" fill="url(#blueFolder)" stroke="#3d9ce8"/>
+    <path d="M57 104 85 55M75 55 103 104M49 90H111" stroke="#227ac4" opacity=".72" stroke-width="9" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="3.5" width="20" height="14" rx="2.5"/><path d="M12 17.5V21M8 21h8"/></symbol>
+  <symbol id="mouse" viewBox="0 0 24 24"><path d="m4 3 16.5 9-7 1.6 4.1 6.2-3.6 2.1-3.6-6.3-4.2 5z"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m4.5 12 5 5 10-10" stroke-width="2.6"/></symbol>
+  <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.25"/><path d="M12 11v5.5M12 7.5v.1" stroke-width="2.4"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Z"/><path d="m8.5 11 2.5 2.5 4.8-5"/></symbol>
+  <symbol id="eye" viewBox="0 0 24 24"><path d="M1.5 12q10.5-16 21 0-10.5 16-21 0Z"/><circle cx="12" cy="12" r="3.5"/></symbol>
+  <symbol id="playIcon" viewBox="0 0 24 24"><path fill="currentColor" d="m7 4 13 8-13 8z"/></symbol>
+  <symbol id="pauseIcon" viewBox="0 0 24 24"><path stroke-width="4" d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="prev" viewBox="0 0 24 24"><path stroke-width="2.2" d="M6 5v14m13-14-10 7 10 7Z"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path stroke-width="2.2" d="M18 5v14M5 5l10 7-10 7Z"/></symbol>
+  <symbol id="replayIcon" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 1.7 7M3 4v6h6"/></symbol>
+</defs>
+</svg>
+<main>
+  <div class="player" role="region" aria-label="Ozwell Connect setup demonstration">
+    <div id="viewport">
+      <div id="stage">
+        <svg class="wallpaper" width="1280" height="720" viewBox="0 0 1280 720" aria-hidden="true">
+          <defs>
+            <linearGradient id="sky" x1="0" y1=".3" x2="1" y2=".7">
+              <stop stop-color="#d4ede6"/><stop offset=".55" stop-color="#edf2db"/><stop offset="1" stop-color="#d4e9e7"/>
+            </linearGradient>
+            <linearGradient id="wave"><stop stop-color="#8acfc1"/><stop offset=".55" stop-color="#addecf"/><stop offset="1" stop-color="#74b6c1"/></linearGradient>
+            <linearGradient id="ridge" x1="0" y1="1" x2=".6" y2="0"><stop stop-color="#d1e8df"/><stop offset="1" stop-color="#7fbbb5"/></linearGradient>
+          </defs>
+          <rect width="1280" height="720" fill="url(#sky)"/>
+          <path d="M-20 420C290 410 414 188 788 220Q1021 238 1300 78V780H-20Z" fill="url(#wave)" opacity=".5"/>
+          <path d="M-20 330C275 590 609 535 831 395S1186 215 1300 274V738H-20Z" fill="url(#wave)"/>
+          <path d="M-10 515C332 396 436 736 858 499Q1103 355 1300 408V740H-10Z" fill="url(#ridge)" opacity=".85"/>
+          <path d="M-10 631Q230 553 527 589T1290 564V735H-10Z" fill="#e9f6ed" opacity=".57"/>
+        </svg>
+        <div class="brand"><span id="mark" style="display:contents"></span>Ozwell Connect<span>Mac setup</span></div>
+        <div class="preview" id="example"></div>
+        <div aria-hidden="true">
+          <div id="window" class="panel">
+            <div class="toolbar"><span class="traffic"><i></i><i></i><i></i></span><span id="windowTitle"></span></div>
+            <div id="scene"></div>
+          </div>
+          <div class="panel" id="guide">
+            <div class="guideTop"><span id="count"></span><span class="handle"></span></div>
+            <h1 id="heading"></h1><p id="instruction"></p>
+            <div id="details"></div>
+          </div>
+          <div id="spot"></div><div id="ring"></div><div id="ghost"></div>
+          <svg id="cursor" width="33" height="40" viewBox="0 0 33 40">
+            <path d="M2 2 3 32l7.8-7.4 6.4 13 6.7-3.3-6.5-12.6 11.1-1Z" fill="#16222a" stroke="white" stroke-width="2.6" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <nav id="chapters" aria-label="Jump to a step"></nav>
+      </div>
+    </div>
+    <div class="transport">
+      <button id="play" aria-label="Play"></button>
+      <button id="back" aria-label="Previous step"></button>
+      <button id="forward" aria-label="Next step"></button>
+      <input type="range" id="seek" aria-label="Preview time" min="0" value="0" step=".05">
+      <span id="time"></span>
+      <button id="replay" aria-label="Replay this step"></button>
+    </div>
+    <div id="mobile" aria-hidden="true"><div id="mobileCopy"></div><div id="mobileStatus"></div></div>
+  </div>
+  <p id="speech" class="sr" role="status"></p>
+  <details>
+    <summary>Read the five steps</summary>
+    <p>This is a simulation. It cannot change your settings or share your screen.</p>
+    <ol>
+      <li>Drag Ozwell Connect into Applications. Open the installed app. Keep the disk image mounted and select it if asked for the invitation.</li>
+      <li>Confirm the server and select Desktop. Leave Shell and Files off unless you intend to share them.</li>
+      <li>In System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording, enable Ozwell Connect for screen access. Some versions say Screen Recording. Skip the audio-only list.</li>
+      <li>Under Privacy &amp; Security → Accessibility, enable Ozwell Connect for mouse and keyboard control. In either list, use + to add the installed app if missing. Authenticate or quit and reopen if macOS asks.</li>
+      <li>Review the local screen check. It discards the test frame. Once verified, choose Start sharing when ready. The web viewer starts with input off. Use Enable control for input and Stop sharing on the Mac to end access.</li>
+    </ol>
+  </details>
+  <noscript>Enable JavaScript for the animation or read the steps above.</noscript>
+</main>
+<script>
+'use strict';
+// Only the illustrated scene changes. All assets and playback are local to this file.
+const el = id => document.getElementById(id);
+const icon = (id, size = 24) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 ${['logo','folderIcon'].includes(id) ? (id === 'logo' ? '100 100' : '160 140') : '24 24'}" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#${id}" stroke="${['logo','folderIcon'].includes(id) ? 'none' : 'currentColor'}"/></svg>`;
+const steps = [
+  ['Install', 0, 'Install the app', 'Drag <b>Ozwell Connect</b> into <b>Applications</b>. Then open it from Applications.'],
+  ['Choose Desktop', 6, 'Choose Desktop', 'Check the server address. Select <b>Desktop</b> to set up screen sharing and remote control.'],
+  ['Screen Recording', 12, 'Allow screen viewing', 'In <b>Screen &amp; System Audio Recording</b>, turn on <b>Ozwell Connect</b> so the viewer can see your screen.'],
+  ['Accessibility', 20, 'Allow remote input', 'In <b>Accessibility</b>, turn on <b>Ozwell Connect</b> to allow mouse clicks, scrolling and typing.'],
+  ['Review', 28, 'Check the screen', 'Choose <b>Check screen</b> for a local test. If macOS asks for permission to capture the screen, review the request.']
+];
+const duration = 37;
+const motion = matchMedia('(prefers-reduced-motion: reduce)');
+let tick, time = 0, playing = false, stopAt = duration, index = -1, previousFrame, previousScene, previousCopy, previousDetails;
+const stage = el('stage');
+const clamp = n => Math.max(0, Math.min(1, n));
+const ease = n => (n = clamp(n), n * n * (3 - 2 * n));
+const progress = (t, start, length) => ease((t - start) / length);
+const format = t => '0:' + String(Math.floor(t)).padStart(2, '0');
+const tip = (s, glyph = 'info') => `<div class="tip">${icon(glyph, 23)}<div>${s}</div></div>`;
+const line = (i, title, copy) => `<div class="guideIntro">${icon(i, 30)}<div><b>${title}</b><span>${copy}</span></div></div>`;
+el('mark').innerHTML = icon('logo', 45);
+el('example').innerHTML = icon('eye', 23) + 'Setup preview · No settings change';
+el('ghost').innerHTML = icon('logo', 112);
+el('back').innerHTML = icon('prev', 22);
+el('forward').innerHTML = icon('next', 22);
+el('replay').innerHTML = icon('replayIcon', 23);
+el('seek').max = duration;
+el('chapters').innerHTML = steps.map(([name], i) =>
+  `<button type="button"><span class="number">${i + 1}</span>${name}</button>`).join('<i></i>');
+const chapters = [...el('chapters').querySelectorAll('button')];
+function install() {
+  return `<div class="install">
+    <div class="item" id="app"><div class="icon" id="source">${icon('logo', 124)}</div>Ozwell Connect</div>
+    <svg id="arrow" viewBox="0 0 132 60" stroke="currentColor" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 30h105" stroke-dasharray="2 12"/><path d="M97 13l18 17-18 17"/></svg>
+    <div class="item" id="folder"><div class="icon" id="target">${icon('folderIcon', 154)}</div><span class="caption">Applications</span></div>
+    <div id="copied">${icon('check', 25)}</div></div>`;
+}
+function choices() {
+  const row = (id, title, copy) => `<div class="productRow"><span class="box" id="${id}">${icon('check', 21)}</span><div>${title}<p>${copy}</p></div></div>`;
+  return `<div class="share">
+    <h2>What would you like to share?</h2><p>Connecting to <b>ozwell.os.mieweb.org</b></p>
+    <div class="list">${row('desktop','Desktop','View this screen and control the mouse and keyboard.')}
+      ${row('shell','Shell','Run commands as your user.')}
+      ${row('files','Files','Read and write files in your shared folder.')}</div>
+  </div>`;
+}
+function settings(screen) {
+  const pane = screen ? 'Screen &amp; System Audio Recording' : 'Accessibility';
+  const purpose = screen ? 'Allow these applications to record your screen and system audio.' :
+    'Allow the applications below to control your computer.';
+  return `<div class="settings"><h2>${pane}</h2><p>${purpose}</p>
+    <div class="list"><div class="settingRow">${icon('logo', 43)}Ozwell Connect<span id="toggle" class="toggle"><i></i></span></div>
+    <div class="add">+<span>−</span></div></div></div>`;
+}
+function confirmation(art, title, copy, action, busy = false) {
+  return `<div class="review"><div class="reviewArt">${icon(art, 40)}</div><h2>${title}</h2><p>${copy}</p>
+    <div id="test" class="mockAction${busy ? ' disabled' : ''}">${action}</div>
+    <div class="appStatus">Desktop sharing is off</div></div>`;
+}
+function badge(status) {
+  const ok = status === 'Granted';
+  const glyph = ok ? icon('check', 17) : '';
+  return `<span class="badge ${ok ? 'ok' : status === 'Checking' ? 'wait' : ''}">${glyph}${status}</span>`;
+}
+function permissions(screen, input) {
+  return `<div class="permission">${icon('monitor')}Screen Recording${badge(screen)}</div>
+    <div class="permission">${icon('mouse')}Accessibility${badge(input)}</div>`;
+}
+function screenFor(i, t) {
+  if (i < 2) return i === 0 ? 'disk' : 'choices';
+  if (i < 4) return t < 1.9 ? 'ask' + i : 'pane' + i;
+  return t < 3.15 ? 'test' : t < 4.85 ? 'checking' : 'ready';
+}
+function drawScene(i, key) {
+  if (previousScene === key) return;
+  previousScene = key;
+  const pane = key.startsWith('pane');
+  el('windowTitle').textContent = pane ? 'System Settings  ›  Privacy & Security' : 'Ozwell Connect';
+  if (key === 'disk') el('scene').innerHTML = install();
+  else if (key === 'choices') el('scene').innerHTML = choices();
+  else if (pane) el('scene').innerHTML = settings(i === 2);
+  else if (key === 'ask2') el('scene').innerHTML = confirmation('monitor','Screen Recording',
+    'The viewer can see what’s on your screen, including notifications and other open windows.', 'Open Settings');
+  else if (key === 'ask3') el('scene').innerHTML = confirmation('mouse','Accessibility',
+    'Allow Ozwell Connect to send clicks and keystrokes to apps on this Mac during remote control.', 'Open Settings');
+  else if (key === 'ready') el('scene').innerHTML = confirmation('check','Ready to share',
+    'Screen check passed. Start sharing to make this desktop available through ozwell.os.mieweb.org.', 'Start sharing');
+  else el('scene').innerHTML = confirmation('shield', 'Verify screen access',
+    'Ozwell Connect will capture one frame on this Mac and discard it without saving or sending it.',
+    key === 'test' ? 'Check screen' : 'Checking…', key === 'checking');
+}
+function describe(i, t, key) {
+  let [, , title, copy] = steps[i];
+  let details;
+  if (i === 0) {
+    details = line('monitor','Screen Recording','Lets the viewer see your desktop.') +
+      line('mouse','Accessibility','Allows clicks and typing on this Mac.') +
+      tip('Keep the disk image open. Select it if asked for your invitation.');
+  } else {
+    const here = t < 4.65 ? 'Needed' : t < 5.6 ? 'Checking' : 'Granted';
+    const screen = i < 2 ? 'Needed' : i === 2 ? here : 'Granted';
+    const input = i < 3 ? 'Needed' : i === 3 ? here : 'Granted';
+    details = permissions(screen, input);
+    if (i === 1) details += tip('These permissions apply to Desktop. You can leave Shell and Files off.');
+    else if (i < 4) {
+      if (t < 1.9) details += tip('Choose <b>Open Settings</b> to go straight to the right pane.');
+      else if (t < 5.6) details += tip('App missing? Click <b>+</b>, choose <b>Ozwell Connect</b> in Applications, then click <b>Open</b>.');
+      else details += tip('If macOS asks, authenticate or choose <b>Quit &amp; Reopen</b> to apply the change.');
+    } else if (key === 'ready') {
+      title = 'You’re in control';
+      copy = 'Choose <b>Start sharing</b> when ready. The viewer can then select <b>Enable control</b> for mouse and keyboard access.';
+      details += tip('Use <b>Stop sharing</b> on this Mac to end desktop access.', 'shield');
+    } else details += tip('This check stays on your Mac. Sharing remains off.', 'shield');
+  }
+  if (previousCopy !== copy) {
+    previousCopy = copy;
+    el('heading').textContent = title;
+    el('instruction').innerHTML = copy;
+    el('mobileCopy').innerHTML = `<strong>${i + 1}. ${title}</strong>${copy}`;
+  }
+  if (previousDetails !== details) {
+    previousDetails = details;
+    el('details').innerHTML = details;
+    el('mobileStatus').innerHTML = i > 0 ? details : el('details').lastElementChild.outerHTML;
+    const status = [...el('details').querySelectorAll('.permission')].map(row =>
+      row.firstElementChild.nextSibling.textContent + ' — ' + row.lastElementChild.textContent).join('. ');
+    el('speech').textContent = [title, el('instruction').textContent, status,
+      el('details').lastElementChild.textContent].join(' ');
+  }
+}
+function center(id) {
+  const item = el(id).getBoundingClientRect();
+  const frame = stage.getBoundingClientRect();
+  const ratio = 1280 / frame.width;
+  return [(item.left - frame.left + item.width / 2) * ratio, (item.top - frame.top + item.height / 2) * ratio];
+}
+function position(id, x, y, transform, opacity = 1) {
+  const item = el(id);
+  item.style.opacity = String(opacity);
+  item.style.transform = `translate(${x}px, ${y}px) ${transform}`;
+}
+function pointer(x, y, click, fade = 1) {
+  const s = progress(click, 0, .55);
+  position('cursor', x - 2, y - 2, `scale(${1 - .18 * Math.sin(Math.PI * s)})`, fade);
+  position('ring', x - 40, y - 40, `scale(${.15 + .94 * s})`, click < 0 ? 0 : (1 - s) * fade);
+}
+function spot(x, y, w, h, alpha) {
+  el('spot').style.width = `${w}px`;
+  el('spot').style.height = `${h}px`;
+  position('spot', x - w / 2, y - h / 2, '', alpha);
+}
+function pointTo(id, t, when, w, h) {
+  const [x, y] = center(id);
+  const f = progress(t, Math.max(0, when - 1.45), Math.min(1.15, when - .2));
+  const away = progress(t, when + .35, .75);
+  spot(x, y, w, h, .88 * (1 - progress(t, when + .3, .7)));
+  pointer(x + (id === 'desktop' ? 145 : -133) * (1 - f) + 65 * away,
+    y + 77 * (1 - f) + 63 * away, t - when, 1 - away);
+}
+function animate(i, t, key) {
+  for (const id of ['spot', 'ghost', 'cursor', 'ring']) el(id).style.opacity = 0;
+  if (i === 0) {
+    const [x, y] = center('source'), [end] = center('target');
+    const pick = progress(t, .55, 1.08), move = progress(t, 2, 1.96), drop = progress(t, 4.06, .4);
+    const px = x + 79 * (1 - pick) + (end - x) * move;
+    const py = y + 93 * (1 - pick) - 55 * Math.sin(Math.PI * move);
+    el('app').style.opacity = t > 1.73 && t < 4.12 ? '.5' : '1';
+    el('folder').classList.toggle('hover', move > .83 && t < 4.32);
+    el('copied').style.opacity = drop;
+    el('copied').style.transform = `scale(${.5 + drop * .5})`;
+    const lift = progress(t, 1.7, .22);
+    position('ghost', px - 56, py - 56, `scale(${1.05 - .55 * drop})`, lift * (1 - drop));
+    pointer(px + 48 * drop, py + 48 * drop, t - (t < 3 ? 1.7 : 4.06), 1 - drop);
+  } else if (i === 1) {
+    el('desktop').classList.toggle('on', t >= 2.85);
+    pointTo('desktop', t, 2.85, 49, 49);
+  } else if (i < 4) {
+    if (key.startsWith('ask')) pointTo('test', t, 1.45, 222, 62);
+    else {
+      const amount = progress(t, 4.65, .24);
+      el('toggle').style.background = amount > .35 ? '#0877e3' : '#cccdd2';
+      el('toggle').firstElementChild.style.transform = `translateX(${amount * 23}px)`;
+      pointTo('toggle', t, 4.65, 80, 57);
+    }
+  } else if (key === 'test' || key === 'checking') pointTo('test', t, 3.1, 222, 62);
+}
+function draw(seconds) {
+  time = Math.min(duration, Math.max(0, seconds));
+  const i = steps.findLastIndex(([, start]) => time >= start);
+  const t = time - steps[i][1];
+  if (index !== i) {
+    index = i;
+    el('count').textContent = `Step ${i + 1} of ${steps.length}`;
+    chapters.forEach((button, j) => {
+      if (j === i) button.setAttribute('aria-current', 'step');
+      else button.removeAttribute('aria-current');
+      button.firstElementChild.innerHTML = j < i ? icon('check', 18) : String(j + 1);
+    });
+  }
+  const key = screenFor(i, t);
+  drawScene(i, key);
+  describe(i, t, key);
+  animate(i, t, key);
+  el('seek').value = time;
+  el('time').textContent = format(time) + ' / ' + format(duration);
+}
+function play(value) {
+  if (value && !playing) tick = requestAnimationFrame(frame);
+  if (!value) cancelAnimationFrame(tick);
+  playing = value;
+  previousFrame = performance.now();
+  el('play').innerHTML = icon(value ? 'pauseIcon' : time === duration ? 'replayIcon' : 'playIcon', 20);
+  el('play').setAttribute('aria-label', value ? 'Pause' : time === duration ? 'Replay walkthrough' : 'Play');
+}
+function step(i) {
+  stopAt = duration;
+  const to = Math.max(0, Math.min(steps.length - 1, i));
+  const still = [2.8, 3.7, 3.1, 3.1, 5.5];
+  draw(steps[to][1] + (motion.matches && !playing ? still[to] : 0));
+  play(playing);
+}
+function frame(now) {
+  if (playing) {
+    const next = time + Math.max(0, now - previousFrame) / 1000;
+    if (next >= stopAt) {
+      draw(stopAt === duration ? duration : stopAt - .05);
+      stopAt = duration;
+      play(false);
+    } else draw(next);
+  }
+  previousFrame = now;
+  if (playing) tick = requestAnimationFrame(frame);
+}
+el('play').onclick = () => {
+  if (time === duration) draw(0);
+  play(!playing);
+};
+chapters.forEach((button, i) => button.onclick = () => step(i));
+el('back').onclick = () => step(index - 1);
+el('forward').onclick = () => step(index + 1);
+el('seek').oninput = event => { stopAt = duration; draw(Number(event.target.value)); play(false); };
+el('replay').onclick = () => {
+  stopAt = steps[index + 1]?.[1] ?? duration;
+  draw(steps[index][1]);
+  play(true);
+};
+document.addEventListener('keydown', event => {
+  if (event.target.matches('button, input, summary') || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.code === 'Space') { event.preventDefault(); el('play').click(); }
+  if (event.key === 'ArrowRight') step(index + 1);
+  if (event.key === 'ArrowLeft') step(index - 1);
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) play(false); });
+motion.addEventListener('change', () => { if (motion.matches) play(false); });
+function resize() {
+  stage.style.transform = `scale(${el('viewport').clientWidth / 1280})`;
+}
+window.addEventListener('resize', resize);
+resize();
+step(0);
+play(!motion.matches);
+</script>
+</html>

@@ -21,7 +21,7 @@ the [orchestrator guide](orchestrator.md).
    | Download | How to run it |
    | --- | --- |
    | Windows · `ozwell-neb-windows-x64.exe` or `ozwell-neb-windows-arm64.exe` | Double-click the downloaded file. |
-   | macOS · `ozwell-neb-macos.dmg` | Open the disk image and double-click **Connect Neb**. Review the Orchestrator address and choose what to share in the app before connecting. |
+   | macOS · `ozwell-neb-macos.dmg` | Drag **Ozwell Connect** from the disk image to **Applications**. Open the installed copy and keep the disk mounted until pairing finishes. See [Mac setup](#macos). |
    | Linux · `ozwell-neb-linux-x64.sh` or `ozwell-neb-linux-arm64.sh` | Open a terminal in the download folder and run `sh ./` followed by the downloaded filename (for example, `sh ./ozwell-neb-linux-x64.sh`). |
 
    The Windows launcher is currently unsigned. Windows SmartScreen or an organization’s application policy may flag or block it.
@@ -241,16 +241,21 @@ security boundary against code already running as the same OS account.
 
 ## macOS
 
-### Desktop prerequisites
+### Ozwell Connect
 
-Use macOS 14 or newer. Skip the desktop-helper and consent steps for
-shell/files/status-only operation. Desktop sharing requires OS consent in
-addition to the owner's policy.
+Follow the instructions beside the macOS download on **Add device**. Older
+servers may still offer **Connect Neb**. Open that app directly from the disk
+image and keep the disk mounted while connected. Those builds use CuaDriver
+for desktop permissions.
 
-The standalone disk image includes **Connect Neb** and the vendor-signed CuaDriver helper. Open the
-disk image, double-click the app and choose what to share. Selecting **Desktop**
-starts the helper from that disk image. Keep the image mounted while Neb is running. macOS asks the owner to grant Accessibility and Screen
-Recording in System Settings before desktop control is available.
+Use the standalone app on macOS 14 or later. Open the disk image from **Add device**, drag **Ozwell Connect** to **Applications** and launch the installed copy. If asked for the invitation, choose the mounted disk in the sidebar. Confirm the server address. A paired Mac can reconnect using its saved identity after ejecting the disk. If another Neb session is running, stop it before reconnecting.
+
+1. Select **Desktop** to open the [animated setup guide](ozwell-connect-macos.md). You can also reopen it with **Setup guide**. Desktop, Shell and Files are independent. Leave all three unchecked for device status only.
+2. Choose **Open Settings** for each missing permission. Under **Privacy & Security**, enable **Ozwell Connect** in **Screen & System Audio Recording** (sometimes **Screen Recording**) to let the viewer see your screen, and in **Accessibility** to allow clicks and typing. Use **+** to add the installed app if missing. Approvals for a separate CuaDriver installation do not carry over.
+3. Authenticate or choose **Quit & Reopen** if macOS asks. Choose **Check screen** for a local test that discards its frame. Once the guide says **Ready to share**, click **Start sharing** in the main window. If the invitation expires, use **Add device** to download a fresh disk and choose it in the app.
+4. Keep the app running. In the [web viewer](#view-and-control-a-desktop), use **Enable control** to send input. Choose **Stop sharing** on the Mac to end the connection. You can revoke grants at any time in System Settings.
+
+### Terminal and checkout installations
 
 For npm or checkout installations, install the signed `/Applications/CuaDriver.app`
 helper matching SDK 0.38.0. Follow the [Cua Driver quickstart](https://cua.ai/docs/cua-driver/quickstart).
@@ -365,7 +370,7 @@ uncertain action.
 Check `GET /api/v1/capabilities` for the `macos` backend's current limitations.
 The pilot targets one primary display. Multi-monitor arrangements, display
 changes, protected content and application-specific AX gaps need evaluation.
-Permission changes may require relaunching CuaDriver and restarting Neb. Input
+After a permission change, follow any relaunch prompt in Ozwell Connect. Terminal users may need to restart CuaDriver and Neb. Input
 uses `focus_changed: null` when a focus change cannot be established. Xvfb and
 X11 display flags apply only to the X11 backend.
 

@@ -1,5 +1,9 @@
 #import <AppKit/AppKit.h>
-#import <Security/Security.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import "DesktopHost.h"
+#import "Setup.h"
+
+#define L(text) NSLocalizedString(text, nil)
 #import <fcntl.h>
 #import <signal.h>
 #import <sys/stat.h>
@@ -18,25 +22,6 @@ static NSString *sharingPath(void) {
 }
 
 static NSArray<NSString *> *assetNames(void) { return @[@"desktop", @"shell", @"files"]; }
-
-// The vendor helper is its own signed application on the read-only image.
-// Keep its Developer ID and version bound to the launcher that reviewed it.
-static NSURL *verifiedDesktopHelper(NSURL *folder) {
-    NSURL *root = folder.URLByResolvingSymlinksInPath;
-    NSURL *helper = [root URLByAppendingPathComponent:@".ozwell-helpers/CuaDriver.app"];
-    NSNumber *readOnly = nil;
-    if (![helper.URLByResolvingSymlinksInPath.path isEqual:helper.path] ||
-        ![helper getResourceValue:&readOnly forKey:NSURLVolumeIsReadOnlyKey error:nil] || !readOnly.boolValue) return nil;
-    SecRequirementRef requirement = NULL;
-    SecStaticCodeRef code = NULL;
-    CFStringRef vendor = CFSTR("anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and identifier \"com.trycua.driver\" and certificate leaf[subject.OU] = \"YCK386LBJ7\" and info[CFBundleVersion] = \"0.38.0\"");
-    OSStatus status = SecRequirementCreateWithString(vendor, kSecCSDefaultFlags, &requirement);
-    if (status == errSecSuccess) status = SecStaticCodeCreateWithPath((__bridge CFURLRef)helper, kSecCSDefaultFlags, &code);
-    if (status == errSecSuccess) status = SecStaticCodeCheckValidity(code, kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode, requirement);
-    if (code) CFRelease(code);
-    if (requirement) CFRelease(requirement);
-    return status == errSecSuccess ? helper : nil;
-}
 
 // Read the one small regular data file outside the sealed app. The image pads
 // this slot with spaces after the URL's newline. The daemon expects just the URL.
@@ -62,11 +47,56 @@ static NSString *invitationAt(NSURL *folder) {
     return link;
 }
 
-static NSTextField *label(NSString *text) {
+static NSString *stateFile(void) {
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSString *state = env[@"NEB_CONNECTOR_STATE_FILE"];
+    if (state.isAbsolutePath) return state;
+    NSString *token = env[@"NEB_TOKEN_FILE"];
+    NSString *root = token.isAbsolutePath ? token.stringByDeletingLastPathComponent :
+        [home() stringByAppendingPathComponent:@".config/nebuchadnezzar"];
+    return [root stringByAppendingPathComponent:@"device.json"];
+}
+
+static NSString *savedOrigin(void) {
+    NSData *data = [NSData dataWithContentsOfFile:stateFile()];
+    if (!data) return nil;
+    NSDictionary *saved = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![saved isKindOfClass:NSDictionary.class] || ![saved[@"device_id"] isKindOfClass:NSString.class] ||
+        ![saved[@"device_id"] length] || ![saved[@"origin"] isKindOfClass:NSString.class]) return nil;
+    NSString *origin = saved[@"origin"];
+    NSURLComponents *url = [NSURLComponents componentsWithString:origin];
+    if (!url.host.length || url.user || url.password || url.path.length || url.query || url.fragment ||
+        url.port.unsignedIntegerValue > 65535) return nil;
+    if ([url.scheme isEqual:@"https"] || ([url.scheme isEqual:@"http"] &&
+        [@[@"localhost", @"127.0.0.1", @"::1", @"[::1]"] containsObject:url.host.lowercaseString])) return origin;
+    return nil;
+}
+
+static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight) {
     NSTextField *field = [NSTextField wrappingLabelWithString:text];
+    field.font = [NSFont systemFontOfSize:size weight:weight];
     field.selectable = YES;
-    field.preferredMaxLayoutWidth = 436;
+    field.preferredMaxLayoutWidth = 490;
     return field;
+}
+
+static NSStackView *row(NSArray *views) {
+    NSStackView *stack = [NSStackView stackViewWithViews:views];
+    stack.spacing = 10;
+    stack.alignment = NSLayoutAttributeCenterY;
+    return stack;
+}
+
+static NSView *space(void) {
+    NSView *view = [NSView new];
+    [view setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    return view;
+}
+
+static NSBox *separator(void) {
+    NSBox *box = [NSBox new];
+    box.boxType = NSBoxSeparator;
+    return box;
 }
 
 @interface ConnectWindow : NSObject <NSApplicationDelegate, NSWindowDelegate>
@@ -74,82 +104,133 @@ static NSTextField *label(NSString *text) {
 
 @implementation ConnectWindow {
     NSWindow *_window;
-    NSTextField *_host, *_status;
+    NSTextField *_host, *_status, *_access, *_folder;
     NSArray<NSButton *> *_checks;
-    NSButton *_connect, *_cancel;
-    NSString *_link, *_privateDir, *_desktopSocket;
-    NSURL *_invitationFolder, *_desktopApp;
+    NSButton *_connect, *_cancel, *_showGuide, *_chooseDisk;
+    NSString *_link, *_origin, *_privateDir, *_stopMessage;
+    OZDesktopHost *_desktop;
+    OZGuide *_guide;
+    OZGuideStep _step;
     NSTask *_task;
-    NSRunningApplication *_desktopHelper;
-    BOOL _configOK, _busy, _stopping, _quitting, _openingHelper;
+    NSTimer *_monitor;
+    BOOL _configOK, _busy, _stopping, _quitting, _installing, _screen, _input;
+    BOOL _askedScreen, _askedInput;
+}
+
+- (void)buildWindow {
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 546, 505)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
+        backing:NSBackingStoreBuffered defer:NO];
+    _window.title = @"Ozwell Connect";
+    _window.delegate = self;
+    _window.releasedWhenClosed = NO;
+    NSImageView *icon = [NSImageView imageViewWithImage:NSApp.applicationIconImage];
+    icon.imageScaling = NSImageScaleProportionallyUpOrDown;
+    [icon.widthAnchor constraintEqualToConstant:52].active = YES;
+    [icon.heightAnchor constraintEqualToConstant:52].active = YES;
+    NSTextField *intro = label(L(@"What would you like to share?"), 22, NSFontWeightBold);
+    _host = label(@"", 14, NSFontWeightMedium);
+    _host.maximumNumberOfLines = 3;
+    _host.lineBreakMode = NSLineBreakByCharWrapping;
+    _chooseDisk = [NSButton buttonWithTitle:L(@"Choose invitation disk…") target:self action:@selector(chooseDisk:)];
+    NSStackView *server = row(@[_host, space(), _chooseDisk]);
+    NSMutableArray *checks = [NSMutableArray array];
+    for (NSString *name in @[L(@"Desktop"), L(@"Shell"), L(@"Files")]) {
+        NSButton *check = [NSButton checkboxWithTitle:name target:self action:@selector(choiceChanged:)];
+        check.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
+        [check.widthAnchor constraintGreaterThanOrEqualToConstant:104].active = YES;
+        [checks addObject:check];
+    }
+    _checks = [checks copy];
+    _folder = label(@"", 13, NSFontWeightRegular);
+    _folder.maximumNumberOfLines = 2;
+    _folder.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    _folder.textColor = NSColor.secondaryLabelColor;
+    _access = label(@"", 13, NSFontWeightSemibold);
+    _status = label(@"", 14, NSFontWeightRegular);
+    _status.maximumNumberOfLines = 4;
+    _showGuide = [NSButton buttonWithTitle:L(@"Setup guide") target:self action:@selector(showGuide:)];
+    _showGuide.keyEquivalent = @"?";
+    _connect = [NSButton buttonWithTitle:L(@"Start sharing") target:self action:@selector(connect:)];
+    _connect.bezelColor = [NSColor colorWithSRGBRed:.03 green:.42 blue:.34 alpha:1];
+    _cancel = [NSButton buttonWithTitle:L(@"Cancel") target:self action:@selector(cancel:)];
+    _cancel.keyEquivalent = @"\033";
+    NSStackView *stack = [NSStackView stackViewWithViews:@[
+        row(@[icon, intro]), server, separator(),
+        row(@[_checks[0], label(L(@"View this screen, click and type in apps."), 14, NSFontWeightRegular)]),
+        row(@[_checks[1], label(L(@"Run commands as your user."), 14, NSFontWeightRegular)]),
+        row(@[_checks[2], label(L(@"Read and write files in the shared folder."), 14, NSFontWeightRegular)]),
+        _folder, separator(), _access, _status, row(@[_showGuide, space(), _cancel, _connect])
+    ]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 15;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_window.contentView addSubview:stack];
+    for (NSView *child in stack.arrangedSubviews) [child.widthAnchor constraintEqualToConstant:490].active = YES;
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:_window.contentView.leadingAnchor constant:28],
+        [stack.topAnchor constraintEqualToAnchor:_window.contentView.topAnchor constant:20],
+        [stack.widthAnchor constraintEqualToConstant:490],
+        [_status.heightAnchor constraintGreaterThanOrEqualToConstant:58],
+    ]];
+    _configOK = [self loadChoices:_folder];
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 484, 352)
-        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
-        backing:NSBackingStoreBuffered defer:NO];
-    _window.title = @"Connect Neb";
-    _window.delegate = self;
-    _window.releasedWhenClosed = NO;
-    _host = label(@"");
-    _host.font = [NSFont boldSystemFontOfSize:17];
-    _host.maximumNumberOfLines = 2;
-    _host.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    NSTextField *intro = label(@"Choose what agents may use while Neb is running.");
-    NSMutableArray *checks = [NSMutableArray array];
-    for (NSString *name in @[@"Desktop — view and control this session", @"Shell — run commands as your user", @"Files — read and write in your shared folder"]) {
-        [checks addObject:[NSButton checkboxWithTitle:name target:nil action:nil]];
-    }
-    _checks = [checks copy];
-    NSTextField *folder = label(@"");
-    folder.maximumNumberOfLines = 2;
-    folder.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    folder.textColor = NSColor.secondaryLabelColor;
-    _status = label(@"");
-    _connect = [NSButton buttonWithTitle:@"Connect" target:self action:@selector(connect:)];
-    _cancel = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(cancel:)];
-    _cancel.keyEquivalent = @"\033";
-    NSStackView *buttons = [NSStackView stackViewWithViews:@[_cancel, _connect]];
-    NSStackView *stack = [NSStackView stackViewWithViews:@[_host, intro, _checks[0], _checks[1], _checks[2], folder, _status, buttons]];
-    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
-    stack.alignment = NSLayoutAttributeLeading;
-    stack.spacing = 10;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [_window.contentView addSubview:stack];
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:_window.contentView.leadingAnchor constant:24],
-        [stack.trailingAnchor constraintEqualToAnchor:_window.contentView.trailingAnchor constant:-24],
-        [stack.topAnchor constraintEqualToAnchor:_window.contentView.topAnchor constant:22],
-        [stack.bottomAnchor constraintLessThanOrEqualToAnchor:_window.contentView.bottomAnchor constant:-16],
-    ]];
-    _configOK = [self loadChoices:folder];
+    _desktop = [OZDesktopHost new];
+    _guide = [OZGuide new];
+    __weak ConnectWindow *weakSelf = self;
+    _guide.primary = ^{ [weakSelf guideAction]; };
+    _guide.skip = ^{ [weakSelf skipDesktop]; };
+    _desktop.changed = ^{ [weakSelf checkAccess]; };
+    [self buildWindow];
+    NSURL *volume = NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent;
+    NSNumber *readOnly = nil;
+    [volume getResourceValue:&readOnly forKey:NSURLVolumeIsReadOnlyKey error:nil];
+    if (readOnly.boolValue) _link = invitationAt(volume);
+    _installing = readOnly.boolValue && [files() fileExistsAtPath:[volume.path stringByAppendingPathComponent:@".ozwell-pairing"]];
+    _origin = _link ? [_link componentsSeparatedByString:@"/pair/"].firstObject : savedOrigin();
+    if (_configOK && !_installing && [NSUserDefaults.standardUserDefaults boolForKey:@"ResumeDesktopSetup"])
+        _checks[0].state = NSControlStateValueOn;
+    [self checkAccess];
     [_window center];
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-    NSURL *volume = NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent;
-    _link = invitationAt(volume);
-    if (!_link) {
-        // On a translocated launch Finder may expose only the app. Ask the owner
-        // for the original mounted image rather than guessing among invitations.
-        NSOpenPanel *panel = [NSOpenPanel openPanel];
-        panel.canChooseDirectories = YES;
-        panel.canChooseFiles = NO;
-        panel.directoryURL = [NSURL fileURLWithPath:@"/Volumes"];
-        panel.message = @"Select the mounted Connect Neb disk image from Add device.";
-        panel.prompt = @"Use Disk Image";
-        if ([panel runModal] == NSModalResponseOK) { volume = panel.URL; _link = invitationAt(volume); }
-    }
-    if (_link) _invitationFolder = volume;
-    _host.stringValue = _link ? [_link componentsSeparatedByString:@"/pair/"].firstObject : @"Pairing invitation unavailable";
-    _host.toolTip = _host.stringValue;
-    if (!_link) _status.stringValue = @"Download a fresh disk image from Add device and open Connect Neb inside it.";
-    [self refresh];
+    if (_configOK && (_installing || _origin)) [self showGuide:nil];
+    if (_configOK && !_installing && !_origin) [self chooseDisk:nil];
+    _monitor = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *__unused timer) {
+        [weakSelf checkAccess];
+    }];
 }
 
+- (void)applicationDidBecomeActive:(NSNotification *)note { if (_checks) [self checkAccess]; }
+
+- (void)chooseDisk:(id)sender {
+    if (_busy || !_configOK) return;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseDirectories = YES;
+    panel.canChooseFiles = NO;
+    panel.directoryURL = [NSURL fileURLWithPath:@"/Volumes"];
+    panel.message = L(@"Choose the mounted Ozwell Connect disk from Add device. Your invitation stays outside the app.");
+    panel.prompt = L(@"Use disk");
+    if ([panel runModal] != NSModalResponseOK) return;
+    NSString *link = invitationAt(panel.URL);
+    if (!link) {
+        _status.stringValue = L(@"No valid invitation found. Open a new disk image from Add device, then choose it here.");
+        return;
+    }
+    _link = link;
+    _origin = [_link componentsSeparatedByString:@"/pair/"].firstObject;
+    [self checkAccess];
+    [self explainAccess];
+    [self refresh];
+    [self showGuide:nil];
+}
 - (BOOL)loadChoices:(NSTextField *)folder {
     NSError *error = nil;
     NSData *data = [NSData dataWithContentsOfFile:sharingPath() options:0 error:&error];
-    NSArray *assets = assetNames();
+    NSArray *assets = @[];
     NSString *root = home();
     if (data) {
         NSDictionary *saved = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -166,34 +247,168 @@ static NSTextField *label(NSString *text) {
         goto invalid;
     }
     for (NSUInteger i = 0; i < _checks.count; ++i) _checks[i].state = [assets containsObject:assetNames()[i]] ? NSControlStateValueOn : NSControlStateValueOff;
-    folder.stringValue = [@"Shared folder: " stringByAppendingString:root];
+    folder.stringValue = [L(@"Shared folder: ") stringByAppendingString:root];
     folder.toolTip = root;
     return YES;
 invalid:
-    _status.stringValue = @"Neb could not read your saved sharing settings. Check your sharing.json file and reopen the app.";
+    _status.stringValue = L(@"Could not read your saved sharing settings. Check sharing.json and reopen Ozwell Connect.");
     return NO;
 }
 
+- (BOOL)wantsDesktop { return _checks[0].state == NSControlStateValueOn; }
+
 - (void)refresh {
-    _connect.enabled = _link && _configOK && !_busy;
-    for (NSButton *check in _checks) check.enabled = _connect.enabled;
-    _cancel.title = _busy ? @"Stop" : @"Cancel";
+    BOOL canEdit = _configOK && !_busy && !_installing;
+    BOOL any = NO;
+    for (NSButton *box in _checks) {
+        box.enabled = canEdit && _origin != nil;
+        any |= box.state == NSControlStateValueOn;
+    }
+    _connect.enabled = canEdit && _origin && (![self wantsDesktop] || _step == OZReady);
+    _connect.title = any ? L(@"Start sharing") : L(@"Connect");
+    _connect.hidden = _busy || _installing;
+    _cancel.title = _busy ? L(@"Stop sharing") : L(@"Cancel");
     _cancel.enabled = !_stopping;
+    _showGuide.enabled = !_busy && _configOK && (_origin || _installing);
+    _chooseDisk.hidden = _busy || _installing || savedOrigin() != nil;
+    _chooseDisk.enabled = canEdit;
+    _host.stringValue = _origin ?: L(@"No invitation selected");
+    _host.toolTip = _origin;
+    _folder.textColor = _checks[2].state == NSControlStateValueOn ? NSColor.labelColor : NSColor.secondaryLabelColor;
+    if ([self wantsDesktop] && !_installing) {
+        _access.stringValue = [NSString localizedStringWithFormat:L(@"Screen Recording  %@       Accessibility  %@"),
+            _screen ? L(@"✓ Granted") : L(@"○ Needed"), _input ? L(@"✓ Granted") : L(@"○ Needed")];
+    } else _access.stringValue = L(@"Desktop sharing is off");
+    NSView *stack = _window.contentView.subviews.firstObject;
+    CGFloat height = MAX(430, ceil(stack.fittingSize.height) + 44);
+    if (_window.contentView.frame.size.height != height) [_window setContentSize:NSMakeSize(546, height)];
+}
+
+- (void)explainAccess {
+    if (!_configOK || _busy) return;
+    if (_installing) _status.stringValue = L(@"Drag Ozwell Connect to Applications. Quit this copy and open the installed app to continue.");
+    else if (!_origin) _status.stringValue = L(@"Open the disk image from Add device, then choose it to confirm the server.");
+    else switch (_step) {
+        case OZChoose:
+            _status.stringValue = (_checks[1].state || _checks[2].state)
+                ? L(@"Only the selected resources will be shared. No desktop permissions are needed.")
+                : L(@"With all boxes off, Connect shares only device status.");
+            break;
+        case OZScreen:
+        case OZInput: _status.stringValue = L(@"Use the setup guide to grant the missing permissions. You can uncheck Desktop to continue without it."); break;
+        case OZVerify: _status.stringValue = L(@"Use Check screen in the setup guide to test one frame locally. Nothing is shared yet."); break;
+        case OZChecking: _status.stringValue = L(@"Checking access locally. Review any screen capture request from macOS."); break;
+        case OZReady: _status.stringValue = L(@"Ready to share. The viewer starts with input off. Choose Start sharing when you’re ready."); break;
+        case OZFailed: _status.stringValue = _desktop.failure; break;
+        case OZInstall: break;
+    }
+}
+
+- (void)checkAccess {
+    BOOL requested = _configOK && _origin && !_installing && [self wantsDesktop];
+    BOOL screen = requested && CGPreflightScreenCaptureAccess();
+    BOOL input = requested && AXIsProcessTrusted();
+    BOOL changed = screen != _screen || input != _input;
+    _screen = screen;
+    _input = input;
+    if (!screen || !input) {
+        if (_desktop.checking || _desktop.verified || _desktop.failure) [_desktop stop];
+    }
+    OZGuideStep step = _installing ? OZInstall : OZSetupStep(requested, screen, input, _desktop.checking,
+                                                              _desktop.verified, _desktop.failure != nil);
+    if (_busy && !_stopping && requested && step != OZReady) {
+        _stopMessage = _desktop.failure ?: L(@"Desktop permission changed. Sharing stopped. Review your settings before restarting.");
+        [self stop];
+        return;
+    }
+    if (_step != step || changed || !_host.stringValue.length) {
+        _step = step;
+        [self explainAccess];
+        [_guide updateStep:step screen:screen input:input];
+        [self refresh];
+    }
+}
+
+- (void)choiceChanged:(id)sender {
+    if (sender == _checks[0] && ![self wantsDesktop]) {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ResumeDesktopSetup"];
+        [_desktop stop];
+        [_guide close];
+    }
+    [self checkAccess];
+    [self explainAccess];
+    [self refresh];
+    if (sender == _checks[0] && [self wantsDesktop]) [self showGuide:nil];
+}
+
+- (void)skipDesktop {
+    if (_busy) return;
+    _checks[0].state = NSControlStateValueOff;
+    [self choiceChanged:_checks[0]];
+}
+
+- (void)showGuide:(id)sender {
+    if (_busy || !_configOK) return;
+    [self checkAccess];
+    [_guide updateStep:_step screen:_screen input:_input];
+    [_guide showBeside:_window];
+}
+
+- (void)guideAction {
+    if (_busy || !_configOK) return;
+    // Never reinterpret a click on an earlier step as permission to capture.
+    OZGuideStep clicked = _step;
+    [self checkAccess];
+    if (_step != clicked) return;
+    switch (clicked) {
+        case OZInstall:
+            if ([NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@"/Applications"]]) [NSApp terminate:nil];
+            return;
+        case OZChoose:
+            if (!_origin) return;
+            _checks[0].state = NSControlStateValueOn;
+            [self choiceChanged:_checks[0]];
+            return;
+        case OZScreen:
+        case OZInput: {
+            [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"ResumeDesktopSetup"];
+            if (clicked == OZScreen && !_askedScreen) {
+                _askedScreen = YES;
+                CGRequestScreenCaptureAccess();
+            } else if (clicked == OZInput && !_askedInput) {
+                _askedInput = YES;
+                NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+                AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+            }
+            [self checkAccess];
+            if (clicked != _step) return;
+            NSString *pane = clicked == OZScreen ? @"Privacy_ScreenCapture" : @"Privacy_Accessibility";
+            NSURL *url = [NSURL URLWithString:[@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:pane]];
+            if (![NSWorkspace.sharedWorkspace openURL:url])
+                _status.stringValue = L(@"Open System Settings → Privacy & Security and follow the guide.");
+            return;
+        }
+        case OZVerify:
+        case OZFailed:
+            [_desktop checkScreen];
+            return;
+        case OZReady:
+            [_guide close];
+            [_window makeKeyAndOrderFront:nil];
+            return;
+        case OZChecking: return;
+    }
 }
 
 - (void)finish:(NSString *)message {
-    if (_desktopHelper && !_desktopHelper.terminated) {
-        // This handle denotes only the private instance that we launched.
-        // Its endpoint must close even if a permission guide is still open.
-        [_desktopHelper forceTerminate];
-    }
-    _desktopHelper = nil;
-    _desktopSocket = nil;
-    _desktopApp = nil;
+    [_desktop stop];
     if (_privateDir) [files() removeItemAtPath:_privateDir error:nil];
     _privateDir = nil;
-    _busy = NO; _stopping = NO;
-    _status.stringValue = message;
+    _busy = NO;
+    _stopping = NO;
+    [self checkAccess];
+    _status.stringValue = _stopMessage ?: message;
+    _stopMessage = nil;
     [self refresh];
     if (_quitting) [NSApp replyToApplicationShouldTerminate:YES];
 }
@@ -205,12 +420,17 @@ invalid:
     task.executableURL = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/node"];
     NSString *cli = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"neb/dist/neb/cli.js"];
     task.arguments = [@[cli] arrayByAddingObjectsFromArray:args];
-    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
-    [env removeObjectsForKeys:@[@"NODE_OPTIONS", @"NODE_PATH", @"NEB_CUA_APP", @"NEB_CUA_SOCKET"]];
+    NSMutableDictionary *env = OZChildEnvironment();
+    NSDictionary *parent = NSProcessInfo.processInfo.environment;
+    for (NSString *key in @[@"NEB_TOKEN_FILE", @"NEB_DEVICE_NAME", @"NEB_PORT", @"NEB_EMP_FILE"]) {
+        if (parent[key]) env[key] = parent[key];
+    }
+    env[@"NEB_CONNECTOR_STATE_FILE"] = stateFile();
+    env[@"NEB_HOST"] = @"127.0.0.1";
     NSString *helpers = task.executableURL.URLByDeletingLastPathComponent.path;
-    if (_desktopSocket) {
-        env[@"NEB_CUA_APP"] = _desktopApp.path;
-        env[@"NEB_CUA_SOCKET"] = _desktopSocket;
+    if (_desktop.verified) {
+        env[@"NEB_CUA_APP"] = _desktop.executable.path;
+        env[@"NEB_CUA_SOCKET"] = _desktop.socketPath;
     }
     env[@"PATH"] = [NSString stringWithFormat:@"%@:%@", helpers, env[@"PATH"] ?: @"/usr/bin:/bin:/usr/sbin:/sbin"];
     env[@"NEB_LOG_LEVEL"] = @"info"; // Connection state is reported via the CLI's lifecycle events.
@@ -258,7 +478,7 @@ invalid:
             if (reader) { drain(); dispatch_source_cancel(reader); }
             if (self->_task != ended) return;
             self->_task = nil;
-            if (self->_stopping) [self finish:@"Neb stopped."];
+            if (self->_stopping) [self finish:L(@"Sharing stopped.")];
             else done(ended.terminationStatus);
         });
     };
@@ -271,122 +491,95 @@ invalid:
 }
 
 - (void)connect:(id)sender {
-    if (!_connect.enabled) return;
+    [self checkAccess];
+    if (!_connect.enabled || _busy || _installing || !_origin) return;
+    if ([files() fileExistsAtPath:[stateFile() stringByAppendingString:@".lock"]]) {
+        _status.stringValue = L(@"Another Neb session may be running. Stop it before connecting this Mac.");
+        return;
+    }
+    _privateDir = OZPrivateDirectory();
+    if (!_privateDir) { [self finish:L(@"Could not create a private setup folder.")]; return; }
     _busy = YES;
+    [_guide close];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ResumeDesktopSetup"];
     [self refresh];
-    // Keep the pathname below the Unix-domain socket length limit even when
-    // the user's temporary directory has a long name. mkdtemp creates it 0700.
-    NSString *template = @"/tmp/org.mieweb.connect-neb.XXXXXX";
-    NSMutableData *path = [[template dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
-    [path appendBytes:"" length:1];
-    if (!mkdtemp(path.mutableBytes)) { [self finish:@"Could not create a private setup folder."]; return; }
-    _privateDir = [NSString stringWithUTF8String:path.bytes];
-    NSString *linkPath = [_privateDir stringByAppendingPathComponent:@"pairing.txt"];
-    if (![_link writeToFile:linkPath atomically:YES encoding:NSUTF8StringEncoding error:nil] ||
-        chmod(linkPath.fileSystemRepresentation, 0600) != 0) { [self finish:@"Could not prepare the pairing invitation."]; return; }
-    [self configure];
-}
-
-- (void)configure {
+    if (_link) {
+        NSString *path = [_privateDir stringByAppendingPathComponent:@"pairing.txt"];
+        if (![_link writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil] ||
+            chmod(path.fileSystemRepresentation, 0600) != 0) {
+            [self finish:L(@"Could not prepare the invitation.")]; return;
+        }
+    }
     NSMutableArray *chosen = [NSMutableArray array];
-    for (NSUInteger i = 0; i < _checks.count; ++i) if (_checks[i].state == NSControlStateValueOn) [chosen addObject:assetNames()[i]];
+    for (NSUInteger i = 0; i < _checks.count; ++i)
+        if (_checks[i].state == NSControlStateValueOn) [chosen addObject:assetNames()[i]];
     NSString *selection = chosen.count ? [chosen componentsJoinedByString:@","] : @"none";
-    _status.stringValue = @"Saving your sharing choices…";
+    _status.stringValue = L(@"Saving your sharing choices…");
     [self runNeb:@[@"configure", @"--share", selection, @"--sharing-file", sharingPath()]
        output:nil done:^(int rc) {
-        if (rc == -1) { [self finish:@"Could not start the bundled Neb runtime. Download the Mac app again from Add device."]; return; }
-        if (rc != 0) { [self finish:@"Could not save your sharing choices. Check your Neb sharing settings and try again."]; return; }
-        if (self->_checks[0].state == NSControlStateValueOn) [self openDesktopHelper];
-        else [self startDaemon];
+        if (rc != 0) { [self finish:L(@"Could not save your sharing choices. Check sharing.json and try again.")]; return; }
+        // Pin the active policy to the exact items and folder reviewed here.
+        NSString *policy = [self->_privateDir stringByAppendingPathComponent:@"sharing.json"];
+        NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"version": @1, @"assets": chosen, @"fs_root": self->_folder.toolTip}
+                                                       options:0 error:nil];
+        if (![data writeToFile:policy options:NSDataWritingWithoutOverwriting error:nil]) {
+            [self finish:L(@"Could not prepare the sharing selections.")]; return;
+        }
+        [self startDaemon:policy];
     }];
 }
 
-- (void)openDesktopHelper {
-    _status.stringValue = @"Checking the signed desktop helper on the disk image…";
-    _openingHelper = YES;
-    NSURL *folder = _invitationFolder;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSURL *helper = verifiedDesktopHelper(folder);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (self->_stopping || !helper) {
-                self->_openingHelper = NO;
-                [self finish:self->_stopping ? @"Neb stopped." : @"Could not verify the desktop helper. Open Connect Neb from its original disk image or turn off Desktop."];
-                return;
-            }
-            [self launchDesktopHelper:helper];
-        });
-    });
-}
-
-- (void)launchDesktopHelper:(NSURL *)helper {
-    _status.stringValue = @"Opening Cua Driver. macOS may ask you to allow Accessibility and Screen Recording.";
-    _desktopApp = helper;
-    _desktopSocket = [_privateDir stringByAppendingPathComponent:@"desktop.sock"];
-    NSWorkspaceOpenConfiguration *configuration = [NSWorkspaceOpenConfiguration configuration];
-    configuration.createsNewApplicationInstance = YES;
-    configuration.activates = NO;
-    configuration.arguments = @[@"serve", @"--socket", _desktopSocket, @"--pid-file", [_privateDir stringByAppendingPathComponent:@"desktop.pid"]];
-    [NSWorkspace.sharedWorkspace openApplicationAtURL:helper configuration:configuration completionHandler:^(NSRunningApplication *app, NSError *error) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self->_openingHelper = NO;
-            self->_desktopHelper = app;
-            if (self->_stopping) { [self finish:@"Neb stopped."]; return; }
-            if (!app || error) { [self finish:@"The desktop helper could not open. Download a new disk image or turn off Desktop to connect without it."]; return; }
-            [self waitForDesktopSocket:app until:[NSDate dateWithTimeIntervalSinceNow:20]];
-        });
-    }];
-}
-
-- (void)waitForDesktopSocket:(NSRunningApplication *)app until:(NSDate *)deadline {
-    if (!_busy || _desktopHelper != app) return;
-    if (_stopping) { [self finish:@"Neb stopped."]; return; }
-    struct stat info;
-    if (!app.terminated && lstat(_desktopSocket.fileSystemRepresentation, &info) == 0 && S_ISSOCK(info.st_mode) && info.st_uid == geteuid()) {
-        [self startDaemon];
-        return;
-    }
-    if (app.terminated || deadline.timeIntervalSinceNow <= 0) {
-        [self finish:@"The desktop helper could not start. Try again or turn off Desktop to share your other selections."];
-        return;
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        [self waitForDesktopSocket:app until:deadline];
-    });
-}
-
-- (void)startDaemon {
-    _status.stringValue = @"Connecting to Orchestrator…";
-    __block NSString *failure = @"Neb stopped before the connection finished. Check that the Orchestrator is reachable and try again.";
+- (void)startDaemon:(NSString *)policy {
+    [self checkAccess];
+    if (!_busy || _stopping) return;
+    if ([self wantsDesktop] && !_desktop.verified) { [self finish:L(@"Check screen access again.")]; return; }
+    _status.stringValue = L(@"Connecting to the server…");
+    __block NSString *failure = L(@"Connection failed. Check the server address and try again.");
     NSString *key = [_privateDir stringByAppendingPathComponent:@"pairing.txt"];
-    [self runNeb:@[@"--pairing-link-file", key, @"--sharing-file", sharingPath()]
-       output:^(NSString *line) {
-        if ([line containsString:@"\"event\":\"neb.channel.connected\""]) self->_status.stringValue = self->_desktopSocket ? @"Connected. Desktop sharing requires Accessibility and Screen Recording for Cua Driver. Keep this window open while sharing." : @"Connected. Keep this window open while sharing.";
-        else if ([line containsString:@"\"event\":\"neb.channel.disconnected\""]) self->_status.stringValue = @"Connection lost. Neb is reconnecting…";
-        else if ([line containsString:@"enrollment key is invalid"]) failure = @"The pairing key expired or was already used. Download a fresh disk image from Add device.";
-        else if ([line containsString:@"already paired"] || [line containsString:@"different orchestrator"]) failure = @"This Mac already has a different Neb registration. Use its original invitation or reconnect with its saved identity.";
-        else if ([line containsString:@"EADDRINUSE"] || [line containsString:@"identity is locked"]) failure = @"Another Neb instance may be running. Stop it and click Connect again.";
-        else if ([line containsString:@"EMP"] || [line containsString:@"emergency circuit"]) failure = @"Neb’s emergency switch is active. Review it before reconnecting.";
-    } done:^(int rc) { [self finish:rc == 0 ? @"Neb stopped." : failure]; }];
+    NSArray *args = @[_link ? @"--pairing-link-file" : @"--orchestrator", _link ? key : _origin, @"--sharing-file", policy];
+    [self runNeb:args output:^(NSString *line) {
+        if ([line containsString:@"\"event\":\"neb.channel.connected\""]) {
+            if (self->_link) [files() removeItemAtPath:key error:nil];
+            self->_link = nil;
+            self->_status.stringValue = self->_desktop.verified ?
+                L(@"Connected. Desktop sharing is on. The viewer can choose Enable control. Use Stop sharing to disconnect.") :
+                L(@"Connected. Keep this window open. Stop sharing disconnects this Mac.");
+        } else if ([line containsString:@"\"event\":\"neb.channel.disconnected\""]) self->_status.stringValue = L(@"Connection lost. Reconnecting…");
+        else if ([line containsString:@"enrollment key is invalid"]) failure = L(@"The invitation expired or was used. Download a fresh disk image from Add device.");
+        else if ([line containsString:@"already paired"] || [line containsString:@"different orchestrator"]) failure = L(@"This Mac already has a different registration. Reopen the installed app to use the saved connection.");
+        else if ([line containsString:@"EADDRINUSE"] || [line containsString:@"identity is locked"]) failure = L(@"Another Neb session may be running. Stop it before reconnecting.");
+        else if ([line containsString:@"EMP"] || [line containsString:@"emergency circuit"]) failure = L(@"The emergency switch is active. Review it before reconnecting.");
+    } done:^(int rc) { [self finish:rc == 0 ? L(@"Sharing stopped.") : failure]; }];
 }
 
 - (void)stop {
     if (!_busy || _stopping) return;
     _stopping = YES;
+    [_desktop stop];
     [self refresh];
-    _status.stringValue = @"Stopping Neb…";
+    _status.stringValue = L(@"Stopping sharing…");
     NSTask *task = _task;
-    if (!task && !_openingHelper) { [self finish:@"Neb stopped."]; return; }
-    if (!task.running) return; // An already queued termination handler completes shutdown.
+    if (!task) { [self finish:L(@"Sharing stopped.")]; return; }
+    if (!task.running) return;
     pid_t pid = task.processIdentifier;
     kill(getpgid(pid) == pid ? -pid : pid, SIGTERM);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (self->_task == task && task.running) kill(getpgid(pid) == pid ? -pid : pid, SIGKILL);
     });
 }
 
-- (void)cancel:(id)sender { if (_busy) [self stop]; else [NSApp terminate:nil]; }
+- (void)cancel:(id)sender {
+    if (_busy) [self stop];
+    else {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"ResumeDesktopSetup"];
+        [NSApp terminate:nil];
+    }
+}
 - (BOOL)windowShouldClose:(NSWindow *)window { [NSApp terminate:nil]; return NO; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    [_monitor invalidate];
+    [_guide close];
+    [_desktop stop];
     if (!_busy) return NSTerminateNow;
     _quitting = YES;
     [self stop];
@@ -401,7 +594,7 @@ int main(void) {
         NSMenu *menu = [NSMenu new];
         NSMenuItem *appItem = [menu addItemWithTitle:@"" action:nil keyEquivalent:@""];
         NSMenu *appMenu = [NSMenu new];
-        [appMenu addItemWithTitle:@"Quit Connect Neb" action:@selector(terminate:) keyEquivalent:@"q"];
+        [appMenu addItemWithTitle:L(@"Quit Ozwell Connect") action:@selector(terminate:) keyEquivalent:@"q"];
         appItem.submenu = appMenu;
         app.mainMenu = menu;
         __attribute__((objc_precise_lifetime)) ConnectWindow *delegate = [ConnectWindow new];

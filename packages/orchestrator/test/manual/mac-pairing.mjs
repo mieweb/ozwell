@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readlink, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -17,9 +17,32 @@ const run = promisify(execFile);
 const owner = 'local-macos-test';
 const osPath = '/usr/bin:/bin:/usr/sbin:/sbin';
 const [release, option, ...extra] = process.argv.slice(2);
-const candidate = release && basename(release) === 'Connect Neb.app';
-if (process.platform !== 'darwin' || !release || (option && (option !== '--gui' || candidate)) || extra.length) {
-  throw new Error('Usage on macOS: node --experimental-transform-types mac-pairing.mjs <release-directory> [--gui], or supply <Connect Neb.app> to check the signed CLI before packaging');
+const appName = 'Ozwell Connect.app';
+const bundleID = 'org.mieweb.ozwell.connect-neb';
+const candidate = release && basename(release) === appName;
+if (process.platform !== 'darwin' || !release || (option && option !== '--gui') || extra.length) {
+  throw new Error('Usage on macOS: node --experimental-transform-types mac-pairing.mjs <release-directory | Ozwell Connect.app> [--gui]');
+}
+
+async function checkBundle(app) {
+  const contents = join(app, 'Contents');
+  const info = JSON.parse((await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', join(contents, 'Info.plist')])).stdout);
+  assert.equal(info.CFBundleIdentifier, bundleID);
+  assert.equal(info.CFBundleDisplayName, 'Ozwell Connect');
+  assert.equal(info.CFBundleExecutable, 'OzwellConnect');
+  assert.ok(info.NSScreenCaptureUsageDescription);
+  const helper = join(contents, 'Helpers/cua-driver');
+  const requirement = '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists';
+  await run('/usr/bin/codesign', ['--verify', '--strict', '--all-architectures', '--deep', '-R',
+    requirement + ' and identifier "' + bundleID + '"', app]);
+  const signature = (await run('/usr/bin/codesign', ['--display', '--verbose=4', app])).stderr;
+  const team = /^TeamIdentifier=([A-Z0-9]+)$/m.exec(signature)?.[1];
+  assert.ok(team, 'The host must have a Developer ID team');
+  await run('/usr/bin/codesign', ['--verify', '--strict', '--all-architectures', '-R',
+    requirement + ' and identifier "' + bundleID + '.cua-driver" and certificate leaf[subject.OU] = "' + team + '"', helper]);
+  for (const path of ['AppIcon.icns', 'neb/verify-driver.cjs', 'Licenses/Cua-LICENSE.txt', 'Licenses/Cua-THIRD_PARTY_NOTICES.md']) {
+    assert.ok((await readFile(join(contents, 'Resources', path))).length, 'Missing bundled file ' + path);
+  }
 }
 
 async function until(check, message, timeout = 30_000) {
@@ -42,7 +65,7 @@ async function bundledCli(app, home, linkFile, server) {
   const env = {
     HOME: home, PATH: osPath, NEB_HOST: '127.0.0.1', NEB_PORT: '0',
     NEB_SHARING_FILE: join(home, 'sharing.json'), NEB_CONNECTOR_STATE_FILE: join(home, 'connector.json'),
-    NEB_TOKEN_FILE: join(home, 'token'), NEB_DEVICE_NAME: 'Mac bundle test', NEB_UPDATE_URL: 'off', NEB_OPEN: 'false',
+    NEB_TOKEN_FILE: join(home, 'token'), NEB_EMP_FILE: join(home, 'neb.emp'), NEB_DEVICE_NAME: 'Mac bundle test', NEB_UPDATE_URL: 'off', NEB_OPEN: 'false',
   };
   const version = (await run(node, ['--version'], { env })).stdout.trim();
   assert.match(version, /^v24[.]/);
@@ -108,7 +131,7 @@ async function nativeWindow(app, home, origin, server, work) {
 const work = await mkdtemp(join(tmpdir(), 'ozwell-mac-pairing-'));
 const mount = join(work, 'mounted');
 const home = join(work, 'home');
-const image = join(work, 'Connect Neb.dmg');
+const image = join(work, 'Ozwell Connect.dmg');
 let server, mounted = false;
 try {
   await Promise.all([mkdir(mount), mkdir(home, { mode: 0o700 })]);
@@ -123,24 +146,46 @@ try {
     await run('/usr/bin/hdiutil', ['verify', '-quiet', image]);
     await run('/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-quiet', '-mountpoint', mount, image]);
     mounted = true;
-    app = join(mount, 'Connect Neb.app');
+    app = join(mount, appName);
     pairing = (await readFile(join(mount, '.ozwell-pairing'), 'ascii')).trimEnd();
     if (pairing !== link) throw new Error('Mounted image did not contain the exact invitation');
-    const helper = join(mount, '.ozwell-helpers/CuaDriver.app');
-    const vendor = '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and identifier "com.trycua.driver" and certificate leaf[subject.OU] = "YCK386LBJ7" and info[CFBundleVersion] = "0.38.0"';
-    await run('/usr/bin/codesign', ['--verify', '--strict', '--deep', '--all-architectures', '-R', vendor, helper]);
+    assert.equal(await readlink(join(mount, 'Applications')), '/Applications');
+    await assert.rejects(lstat(join(mount, '.ozwell-helpers')), { code: 'ENOENT' });
     await run('/usr/sbin/spctl', ['--assess', '--type', 'execute', app]);
   }
-  await run('/usr/bin/codesign', ['--verify', '--strict', '--deep', app]);
-  await run('/usr/bin/codesign', ['--verify', '-R', '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists', app]);
-  assert.deepEqual(inventory(server), { count: 0, online: false, assets: null });
-  if (option === '--gui') await nativeWindow(app, home, origin, server, work);
-  else {
-    const keyFile = join(work, 'invitation');
-    await writeFile(keyFile, pairing, { mode: 0o600, flag: 'wx' });
-    await bundledCli(app, home, keyFile, server);
+  await checkBundle(app);
+  if (option === '--gui' && mounted) {
+    const script = fileURLToPath(new URL('./mac-launch.swift', import.meta.url));
+    const installHome = join(work, 'install-home');
+    await mkdir(installHome, { mode: 0o700 });
+    const { stdout } = await run('/usr/bin/xcrun', ['swift', script, app, installHome, origin]);
+    console.log(stdout.trim());
+    assert.equal(server.store.hasPendingEnrollment(token), true);
   }
+  assert.deepEqual(inventory(server), { count: 0, online: false, assets: null });
+  const keyFile = join(work, 'invitation');
+  await writeFile(keyFile, pairing, { mode: 0o600, flag: 'wx' });
+  await bundledCli(app, home, keyFile, server);
   assert.equal(server.store.hasPendingEnrollment(token), false);
+  if (option === '--gui') {
+    // The mounted copy offers installation only. Exercise the installed copy
+    // after ejecting the invitation and removing the seed's sharing policy.
+    const installed = join(work, 'Applications', appName);
+    await mkdir(join(work, 'Applications'));
+    await run('/usr/bin/ditto', [app, installed]);
+    if (mounted) {
+      await run('/usr/bin/hdiutil', ['detach', '-quiet', mount]);
+      mounted = false;
+    }
+    await rm(keyFile, { force: true });
+    await unlink(join(home, 'sharing.json'));
+    const [enrolled] = server.hub.list(owner);
+    await nativeWindow(installed, home, origin, server, work);
+    const [reconnected] = server.hub.list(owner);
+    assert.deepEqual(inventory(server), { count: 1, online: false, assets: [] });
+    assert.equal(reconnected.device_id, enrolled.device_id);
+    assert.equal(reconnected.key_fingerprint, enrolled.key_fingerprint);
+  }
 } finally {
   try { if (server) await server.app.close(); }
   finally {
