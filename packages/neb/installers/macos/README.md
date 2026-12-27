@@ -18,11 +18,12 @@ The builder signs Neb’s native dependencies and Node with the release identity
 
 ## Build and notarize
 
-From the repository root, build the CLI archive for the matching revision or obtain that exact archive from the standalone release. The builder verifies the CLI and lockfile checksums before installing the runtime.
+From the repository root, build the CLI archive for the matching revision or obtain that exact archive from the standalone release. Run `--verify-inputs` to check the CLI and lockfile offline. When either input changes, review the changes and update the corresponding SHA-256 digest in `build.py`. The standalone installer workflow checks both digests on Linux using the same CLI archive.
 
 ```sh
 mkdir -p artifacts/standalone
 (cd packages/neb && npm ci --workspaces=false && npm run pack:neb)
+python3 packages/neb/installers/macos/build.py --verify-inputs
 python3 packages/neb/installers/macos/build.py --build-app 'Connect Neb.app' \
   --identity "$MAC_SIGNING_IDENTITY"
 ditto -c -k --sequesterRsrc --keepParent 'Connect Neb.app' 'Connect Neb.zip'

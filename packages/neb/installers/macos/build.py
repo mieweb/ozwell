@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 APP_ID = 'org.mieweb.ozwell.connect-neb'
 VERSION = '0.2.0'
-CLI_SHA256 = '733452e6f49904f8724395f04f43e507d1138255b1215dad8f0622a159125051'
+CLI_SHA256 = '440d809e213e958b71048690165f7f2d2609690e7f942a5f0de0e879b0b5b72f'
 LOCK_SHA256 = 'e586e9d0d27f4a09da0238cc87415cd9425a37a4caa4be37908ff1f793c4498c'
 NODE = '24.24.0'
 CUA = '0.38.0'
@@ -33,6 +33,11 @@ def verify(path, expected):
     with path.open('rb') as stream:
         if hashlib.file_digest(stream, 'sha256').hexdigest() != expected:
             raise ValueError(f'Unexpected digest for {path.name}')
+
+
+def verify_inputs(cli):
+    verify(cli, CLI_SHA256)
+    verify(ROOT / 'package-lock.json', LOCK_SHA256)
 
 
 def fetch(cache, filename, url, digest):
@@ -79,8 +84,7 @@ def install_runtime(resources, helpers, cli, cache, temp):
     driver = unpack_driver(cache, temp)
     shutil.copyfile(driver / 'LICENSE', notices / 'Cua-LICENSE.txt')
     shutil.copyfile(driver / 'THIRD_PARTY_NOTICES.md', notices / 'Cua-THIRD_PARTY_NOTICES.md')
-    verify(cli, CLI_SHA256)
-    verify(ROOT / 'package-lock.json', LOCK_SHA256)
+    verify_inputs(cli)
     with tarfile.open(cli) as tar:
         tar.extractall(temp / 'cli', filter='data')
     neb = resources / 'neb'
@@ -185,6 +189,7 @@ def check_app(app):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--verify-inputs', action='store_true', help='check the local Neb archive and lockfile without downloading or signing')
     action.add_argument('--build-app', type=Path, metavar='APP', help='create a signed or ad hoc app')
     action.add_argument('--pack-app', type=Path, metavar='APP', help='package a signed app in a compressed disk image')
     parser.add_argument('--neb', type=Path, default=ROOT / 'artifacts/standalone/neb-cli.tgz')
@@ -192,7 +197,9 @@ def main():
     parser.add_argument('--identity', default='-', help='Developer ID Application identity or "-" for local tests')
     parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/standalone')
     args = parser.parse_args()
-    if args.build_app:
+    if args.verify_inputs:
+        verify_inputs(args.neb)
+    elif args.build_app:
         build_app(args.build_app, args.neb, args.cache, args.identity)
     else:
         check_app(args.pack_app)

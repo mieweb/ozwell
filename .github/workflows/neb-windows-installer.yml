@@ -41,6 +41,13 @@ jobs:
           cache-dependency-path: packages/neb/package-lock.json
       - run: npm ci --workspaces=false
       - run: npm run pack:neb
+      - uses: actions/setup-python@v6
+        if: matrix.target == 'linux' && matrix.arch == 'x64'
+        with:
+          python-version: '3.13'
+      - name: Verify the macOS installer pins against the shared CLI archive and lockfile
+        if: matrix.target == 'linux' && matrix.arch == 'x64'
+        run: python3 installers/macos/build.py --verify-inputs
       - uses: actions/setup-node@v7
         with:
           node-version: 24.24.0
