@@ -20,6 +20,7 @@ const statusSchema = z.object({
   lease: z.object({ id: z.string().max(256), owner: z.string().max(1024), fence: z.number().int().nonnegative(), expires_at: z.number().finite() }).nullable(),
   coordination: z.object({ completion_unknown: z.boolean() }).optional(),
   features: z.record(z.string(), z.object({ available: z.boolean(), limitation: z.string().optional() })).optional(),
+  viewer: z.object({ control: z.boolean() }).optional(),
 });
 
 interface Pending { resolve: (result: unknown) => void; reject: (error: DeviceError) => void; timer: NodeJS.Timeout }
@@ -136,14 +137,14 @@ export class DeviceHub {
     channel.pending.clear();
   }
 
-  async request(owner: string, id: string, body: RequestBody): Promise<unknown> {
+  async request(owner: string, id: string, body: RequestBody, timeoutMs = this.requestTimeoutMs): Promise<unknown> {
     const device = this.store.owned(owner, id);
     if (device.revoked_at !== null) throw new DeviceError('permission_denied', 'device registration is revoked', 403);
     const channel = this.channels.get(id);
     if (!channel || channel.socket.readyState !== 1) throw new DeviceError('target_unavailable', 'device is offline', 503);
     if (channel.draining) throw new DeviceError('target_unavailable', 'device is reconnecting', 503);
     if (!channel.status) throw new DeviceError('target_unavailable', 'waiting for device inventory', 503);
-    if (body.action === 'call' && !channel.status.tools.includes(body.name)) throw new DeviceError('feature_unsupported', 'tool is not advertised by this device', 422);
+    if ((body.action === 'call' || body.action === 'viewer') && !channel.status.tools.includes(body.name)) throw new DeviceError('feature_unsupported', 'tool is not advertised by this device', 422);
     if (channel.pending.size >= 64) throw new DeviceError('rate_limited', 'device request queue is full', 429);
     const requestId = randomUUID();
     const frame = JSON.stringify({ ...body, type: 'request', id: requestId });
@@ -153,7 +154,7 @@ export class DeviceHub {
       const timer = setTimeout(() => {
         channel.pending.delete(requestId);
         reject(new DeviceError('completion_unknown', 'device response timed out; reconcile the operation before retrying', 409));
-      }, this.requestTimeoutMs);
+      }, Math.min(timeoutMs, this.requestTimeoutMs));
       timer.unref();
       channel.pending.set(requestId, { resolve, reject, timer });
       channel.socket.send(frame, error => {

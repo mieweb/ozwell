@@ -16,6 +16,8 @@ export interface ComputerDeviceStatus {
   shared_assets?: Array<'desktop' | 'shell' | 'files'>;
   desktop_available?: boolean;
   files_available?: boolean;
+  /** Absent on older daemons, appliances and devices with desktop sharing off. */
+  viewer?: { control: boolean };
   tools: string[];
   lease: DesktopLease | null;
   coordination?: { completion_unknown: boolean };
@@ -31,8 +33,9 @@ export interface DesktopLease {
 
 export type DeviceRequest =
   | { type: 'request'; id: string; action: 'call'; name: string; arguments: Record<string, unknown>; caller_id: string; lease_id?: string; fence?: number }
+  | { type: 'request'; id: string; action: 'viewer'; name: string; arguments: Record<string, unknown>; caller_id: string; lease_id: string; fence: number; sequence: number }
   | { type: 'request'; id: string; action: 'acquire'; caller_id: string; ttl_ms: number }
-  | { type: 'request'; id: string; action: 'renew'; caller_id: string; lease_id: string; fence: number; ttl_ms: number }
+  | { type: 'request'; id: string; action: 'renew'; caller_id: string; lease_id: string; fence: number; ttl_ms: number; sequence?: number }
   | { type: 'request'; id: string; action: 'release'; caller_id: string; lease_id: string; fence: number };
 
 export interface DeviceResult {

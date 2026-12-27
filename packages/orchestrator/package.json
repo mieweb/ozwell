@@ -25,7 +25,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node --input-type=module -e \"import { cp } from 'node:fs/promises'; await cp('../neb/src/web/static', 'dist/neb/src/web/static', { recursive: true })\"",
     "prepack": "npm run build",
     "start": "node --env-file-if-exists=.env --import ./src/telemetry.ts src/cli.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.device-test.json",

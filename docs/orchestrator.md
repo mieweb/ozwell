@@ -335,6 +335,23 @@ A proxy that challenges every path will also challenge visitors to the public
 page and redirect Neb's enrollment requests. Native OIDC allows the HTTPS proxy
 to forward traffic while Orchestrator authenticates each protected route.
 
+### Relay a desktop through the firewall
+
+The signed-in device owner can choose **Open desktop** on the dashboard when an online Neb advertises a shared desktop and viewer support. Both Neb and Orchestrator need compatible builds. Pairing an older device still works. Its dashboard entry omits the link until Neb is updated.
+
+```text
+Owner's browser ── HTTPS ──► Orchestrator ◄── outbound WSS ── Neb on the device
+                      frames and input travel in both directions
+```
+
+1. Configure `ORCHESTRATOR_PUBLIC_URL` with the public HTTPS origin and enable browser sign-in. Allow the browser and the device to reach this origin, typically on TCP 443. Leave Neb bound to loopback. No inbound device port or port forwarding is needed.
+2. Forward `POST /device/v1/enroll` and the WebSocket upgrade for `/device/v1/connect` to Orchestrator. Allow long-lived WebSockets and the 15-second heartbeat. Neb authenticates this connection with its enrolled key. Exempt these device paths from interactive login redirects.
+3. Serve the dashboard, `/desktop-assets/*`, `/devices/:id/desktop` and its `open`, `frame`, `input` and `release` POST routes on the same origin. Preserve the browser cookie and Origin header. Route the viewer and device connection to the same Orchestrator process. Disable caching and body logging at proxies for these routes.
+
+Orchestrator checks the browser session and device ownership for every operation. The browser receives a temporary viewer handle. Orchestrator holds the desktop lease and relays only screenshot, pointer and keyboard operations through the authenticated device channel. The browser needs no local Neb token or operator key. TLS terminates at the relay, so use an Orchestrator you trust with screen contents and input.
+
+One viewer reserves the desktop against other viewers, agents and direct desktop calls on that Neb daemon. The lease lasts 20 seconds and renews during use. Pausing or hiding the tab closes the viewer and requests release after any in-flight operation finishes. If the browser disappears, Neb expires the lease. Neb checks sharing and OS session availability on the device. See [viewer controls and limitations](neb.md#view-and-control-a-desktop).
+
 ### Standalone device downloads
 
 Linux service setup retrieves the release-pinned device installers and verifies their sizes and SHA-256 digests before activation. It stores them under `/opt/ozwell-orchestrator/installers/<release-tag>/`. The remote device needs only the download for its own operating system and CPU.

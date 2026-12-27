@@ -2,18 +2,22 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { ApiError, toApiError } from '../errors.js';
-import { MAX_FRAME_BYTES, type DesktopLease, type DeviceRequest } from './protocol.js';
+import { MAX_FRAME_BYTES, type ComputerDeviceStatus, type DesktopLease, type DeviceRequest } from './protocol.js';
 import { DESKTOP_TOOLS, FILE_TOOLS, SHELL_TOOLS } from './session-info.js';
 
 interface Receipt { digest: string; pending?: Promise<unknown>; body?: Buffer }
 interface Ledger { fence: number; pending: string[]; uncertain?: boolean }
+const VIEWER_TOOLS = new Set(['screenshot', 'click', 'double_click', 'move', 'scroll', 'type_text', 'press_key', 'hotkey']);
 
 /** Local authority for the reverse channel; OS lock and reservation are separate. */
 export class DeviceBroker {
   private fence = 0;
   private lease: DesktopLease | null = null;
   private localOperations = 0;
-  private pending = new Set<string>();
+  // Only one desktop operation may be in flight. A viewer frame holds the
+  // reservation but cannot leave an unfinished mutation after a crash.
+  private pending?: { id: string; durable: boolean };
+  private viewerSequence = 0;
   private uncertain = false;
   private writes: Promise<unknown> = Promise.resolve();
   private receipts = new Map<string, Receipt>();
@@ -28,10 +32,18 @@ export class DeviceBroker {
     private toolAllowed: (name: string) => boolean = () => true,
     private additionalDesktopTools: ReadonlySet<string> = new Set(),
     private readonly receiptLimits = { count: 2048, bytes: 64 * 1024 * 1024 },
+    private viewer?: () => ComputerDeviceStatus['viewer'],
   ) {}
 
   private requireSharedDesktop() {
     if (!this.toolAllowed('screenshot')) throw new ApiError('permission_denied', 'Desktop access is not shared by the device owner');
+  }
+
+  private requireViewer(name: string) {
+    this.requireSharedDesktop();
+    const capability = this.viewer?.();
+    if (!capability || !VIEWER_TOOLS.has(name) || (name !== 'screenshot' && !capability.control))
+      throw new ApiError('permission_denied', 'This operation is not available to the desktop viewer');
   }
 
   async start() {
@@ -49,7 +61,7 @@ export class DeviceBroker {
   }
 
   private persist() {
-    const content = JSON.stringify({ fence: this.fence, pending: [...this.pending], uncertain: this.uncertain });
+    const content = JSON.stringify({ fence: this.fence, pending: this.pending?.durable ? [this.pending.id] : [], uncertain: this.uncertain });
     const task = this.writes.then(async () => {
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
       const file = await open(`${this.path}.tmp`, 'w', 0o600);
@@ -65,7 +77,7 @@ export class DeviceBroker {
   }
 
   current(): DesktopLease | null {
-    if (this.lease && this.lease.expires_at <= Date.now() && this.pending.size === 0) this.lease = null;
+    if (this.lease && this.lease.expires_at <= Date.now() && !this.pending) this.lease = null;
     return this.lease ? { ...this.lease } : null;
   }
 
@@ -74,7 +86,7 @@ export class DeviceBroker {
    * An async acquire rechecks this count after probing the OS session.
    */
   beginLocalControl(): () => void {
-    if (this.current() || this.pending.size || this.uncertain)
+    if (this.current() || this.pending || this.uncertain)
       throw new ApiError('permission_denied', 'Desktop is reserved or awaiting reconciliation');
     this.localOperations++;
     let released = false;
@@ -124,6 +136,17 @@ export class DeviceBroker {
 
   async handle(request: DeviceRequest, execute: (name: string, args: Record<string, unknown>, caller: string) => Promise<unknown>) {
     if (!request.id || !request.caller_id) throw new ApiError('invalid_request', 'Request and caller identities are required');
+    // Frames, input and viewer renewals share one lease-scoped sequence. They
+    // never retain images or consume the bounded, connection-wide receipt cache.
+    if (request.action === 'viewer' || (request.action === 'renew' && request.sequence !== undefined)) {
+      if (this.draining) throw new ApiError('limit_exceeded', 'Device channel is reconnecting; request was not dispatched');
+      this.verify(request.caller_id, request.lease_id, request.fence);
+      this.requireViewer(request.action === 'viewer' ? request.name : 'screenshot');
+      if (typeof request.sequence !== 'number' || !Number.isSafeInteger(request.sequence) || request.sequence <= this.viewerSequence)
+        throw new ApiError('invalid_request', 'Viewer sequence must increase within the current desktop lease');
+      this.viewerSequence = request.sequence;
+      return this.perform(request, execute);
+    }
     const digest = createHash('sha256').update(JSON.stringify(request)).digest('hex');
     const previous = this.receipts.get(request.id);
     if (previous) {
@@ -155,8 +178,9 @@ export class DeviceBroker {
       await this.desktopAvailable();
       this.requireSharedDesktop();
       if (this.uncertain) throw new ApiError('permission_denied', 'Previous desktop work has unknown completion; operator reconciliation is required');
-      if (this.current() || this.pending.size || this.localOperations) throw new ApiError('permission_denied', 'Desktop is already reserved');
+      if (this.current() || this.pending || this.localOperations) throw new ApiError('permission_denied', 'Desktop is already reserved');
       const ttl = this.ttl(request.ttl_ms);
+      this.viewerSequence = 0;
       this.lease = { id: randomUUID(), owner: request.caller_id, fence: ++this.fence, expires_at: Date.now() + ttl };
       await this.persist();
       return this.current();
@@ -167,16 +191,24 @@ export class DeviceBroker {
       await this.desktopAvailable();
       this.requireSharedDesktop();
       this.verify(request.caller_id, request.lease_id, request.fence);
+      if (request.sequence !== undefined) {
+        this.requireViewer('screenshot');
+        if (this.uncertain) throw new ApiError('permission_denied', 'Desktop work has unknown completion; local operator reconciliation is required');
+        if (request.sequence !== this.viewerSequence) throw new ApiError('invalid_request', 'Viewer renewal superseded during session check');
+      }
       lease.expires_at = Date.now() + this.ttl(request.ttl_ms);
       this.lease = lease;
       return this.current();
     }
     if (request.action === 'release') {
       this.verify(request.caller_id, request.lease_id, request.fence);
-      if (this.pending.size) throw new ApiError('permission_denied', 'Desktop work is still in flight');
+      if (this.pending) throw new ApiError('permission_denied', 'Desktop work is still in flight');
       this.lease = null;
       return { released: true };
     }
+    if (request.action !== 'call' && request.action !== 'viewer') throw new ApiError('invalid_request', 'Unknown device action');
+    const viewer = request.action === 'viewer';
+    const frame = viewer && request.name === 'screenshot';
     const desktop = DESKTOP_TOOLS.has(request.name) || this.additionalDesktopTools.has(request.name);
     const shell = SHELL_TOOLS.has(request.name);
     const files = FILE_TOOLS.has(request.name);
@@ -189,29 +221,39 @@ export class DeviceBroker {
       await this.desktopAvailable();
       // Recheck after asynchronous session probing before admitting work.
       this.verify(request.caller_id, request.lease_id, request.fence);
-      if (this.pending.size) throw new ApiError('rate_limited', 'A desktop operation is already in flight; wait for its receipt');
-      this.pending.add(request.id);
+      if (viewer && request.sequence !== this.viewerSequence) throw new ApiError('invalid_request', 'Viewer operation superseded during session check');
+      if (this.pending) throw new ApiError('rate_limited', 'A desktop operation is already in flight; wait for its receipt');
+      this.pending = { id: request.id, durable: !frame };
     }
     let admitted = false;
     const mutation = desktop && !['screenshot', 'list_windows', 'get_ui_tree', 'find_element', 'get_clipboard'].includes(request.name);
     try {
       if (desktop) {
-        await this.persist();
+        if (!frame) await this.persist();
         if (this.uncertain) throw new ApiError('permission_denied', 'Desktop work has unknown completion; local operator reconciliation is required');
         this.verify(request.caller_id, request.lease_id, request.fence);
+        if (viewer) this.requireViewer(request.name);
       }
       if (!this.toolAllowed(request.name) || (shell && !this.shellAvailable()) || (files && !this.filesAvailable()))
         throw new ApiError('permission_denied', 'This asset is no longer shared by the device owner');
       admitted = true;
-      const result = await execute(request.name, request.arguments, request.caller_id);
+      // Lease identity is verified above. Reuse one in-process MCP principal
+      // across browser sessions instead of allocating a client for every tab.
+      const result = await execute(request.name, request.arguments, viewer ? '__viewer__' : request.caller_id);
       if (mutation && this.ambiguous(result)) this.uncertain = true;
+      if (frame) {
+        // A capture may have overlapped a lock, disconnect or permission change.
+        await this.desktopAvailable();
+        this.verify(request.caller_id, request.lease_id, request.fence);
+        this.requireViewer(request.name);
+      }
       return result;
     } catch (error) {
       if (admitted && mutation) this.uncertain = true;
       throw error;
     }
     finally {
-      if (desktop) { this.pending.delete(request.id); await this.persist(); }
+      if (desktop) { this.pending = undefined; if (!frame) await this.persist(); }
     }
   }
 

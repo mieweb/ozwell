@@ -109,10 +109,25 @@ to X11, probe the graphical session or capture the screen. Shell and file APIs
 remain independently available when shared, including while the desktop is
 locked. `none` leaves session/status access without those asset APIs.
 
+## View and control a desktop
+
+Select **Desktop** when configuring Neb and run it in the unlocked OS session you want to share. Grant screen capture permission and, for control, the platform's input permissions.
+
+* **From another computer**, sign in to the Orchestrator that owns the pairing and choose **Open desktop** next to the online device. The [relay](orchestrator.md#relay-a-desktop-through-the-firewall) uses Neb's outbound connection. Both services need builds with viewer support. If the link is missing, check the device version, connection and sharing choices.
+* **On the device**, use the private URL Neb prints at startup. To open it automatically without connecting to Orchestrator, run `npx ozwell neb --local-only --open`.
+
+The browser refreshes the image automatically. Choose **Enable control** to move the pointer, click, right-click, scroll, type and use common shortcuts. Escape or switching focus away from the browser turns input off. You can still watch the desktop. Use the toolbar to switch between fit, actual image size and full screen.
+
+Opening the remote viewer reserves the desktop even while input is off. **Pause viewing** or switch tabs to clear the image and release the reservation. Select **Resume viewing** to start again. If the computer locks or the connection drops, check the computer before reconnecting. An input sent just before disconnection may have taken effect.
+
+The viewer refreshes session-checked JPEG images up to 1,600 pixels on the longest edge. Refresh speed depends on the network and capture time. The viewer supports individual clicks and key actions. Dragging, held keys, audio and clipboard sync are unavailable.
+
+Start Neb with `--view-only` to disable control through the Orchestrator viewer and the local HTTP pointer and keyboard endpoints. This setting leaves separately authorized MCP, accessibility, shell and file operations unchanged. Keep your local API token private.
+
 ## Local access and configuration
 
 The default listener is `127.0.0.1:2069`. Use the access URL printed at startup
-for the local status/preview page. The token also works as a Bearer credential
+for the local desktop viewer and diagnostics. The token also works as a Bearer credential
 for `http://127.0.0.1:2069/api/v1/*` and `http://127.0.0.1:2069/mcp`. Keep the
 endpoint and token private: desktop input operates real applications with their
 existing access. Use a different port for each concurrently running daemon;
@@ -155,7 +170,8 @@ Neb uses `NEB_*` configuration, independently of the virtual computer service's
 | `--connector-state-file <file>` | `NEB_CONNECTOR_STATE_FILE`; retained enrolled-device identity |
 | `--device-name <name>` | `NEB_DEVICE_NAME` |
 | `--emp-file <path>` | `NEB_EMP_FILE`; explicit local emergency-latch path |
-| `--open` | Open the local status/preview page |
+| `--open` | `NEB_OPEN` opens the local desktop viewer |
+| `--view-only` | `NEB_VIEW_ONLY` disables browser control and local HTTP pointer and keyboard input |
 | `--log-level <level>` | `NEB_LOG_LEVEL`; default `info` |
 
 Use `neb --help` for the current command reference. Neb's automatic package updater
@@ -181,8 +197,8 @@ Neb does not unlock a screen, switch users or operate a login/secure desktop.
 The native input queue serializes individual operations, not a complete
 experiment. The reverse-channel broker reserves one daemon's desktop. Different
 connector state files create separate ledgers: daemons exposing the same OS
-session through different identities do not share a reservation. Direct local
-API access is also outside that reverse-channel lease. Host-wide arbitration and
+session through different identities do not share a reservation. A remote lease
+excludes direct HTTP and MCP desktop operations on the same daemon. Host-wide arbitration and
 shared instrument leases require further work described in the
 [orchestrator roadmap](../packages/orchestrator/plan.md). Establish one instrument
 authority before exposing one microscope through multiple sessions.
@@ -344,7 +360,7 @@ uncertain action.
 | Windows | Enumeration, IDs, titles and bounds. Activation, resize, minimize, maximize, restore and close unsupported. Focused/maximized fields are `null`. |
 | Accessibility | AX snapshots, normalized roles, logical-point bounds, search and token-based background `press` without a foreground retry. App coverage varies; only enabled/selected states are exposed. Hidden traversal, generic `set_value`, `focus` and other actions are unsupported. Take a fresh snapshot after stale-token errors. |
 | Clipboard | Plain text in the user's real clipboard. Images unsupported; generation tracks daemon writes, not external changes. |
-| Viewer | Screenshot preview at `/`; native VNC/noVNC controls unavailable (`vnc.available=false`). |
+| Viewer | [Local and relayed desktop viewer](#view-and-control-a-desktop) with session checks on each frame. VNC is disabled. |
 
 Check `GET /api/v1/capabilities` for the `macos` backend's current limitations.
 The pilot targets one primary display. Multi-monitor arrangements, display
@@ -494,7 +510,7 @@ in-flight operation may nevertheless complete during a lock or disconnect.
 | Windows | Enumeration uses opaque hexadecimal HWNDs preserving all 64 bits. Bounds only; focused/maximized fields are `null`, and window mutations are unsupported. |
 | UI Automation | Normalized tree/search and exact-token `press` where exposed by the app. Tokens bind PID, HWND, native snapshot and observed session generation. No coordinate/foreground retry after refusal. Generic `set_value`, focus and hidden traversal unsupported. |
 | Clipboard | Plain text in the real clipboard; generation tracks daemon writes, not external changes. |
-| Viewer | Screenshot preview; native VNC streaming unavailable. |
+| Viewer | [Local and relayed desktop viewer](#view-and-control-a-desktop) with session checks on each frame. VNC is disabled. |
 
 On the Windows target, share desktop, then check `/api/v1/session`, capabilities,
 health, windows, a screenshot and a UIA tree while unlocked. Repeat the session

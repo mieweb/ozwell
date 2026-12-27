@@ -3,6 +3,6 @@
   "compilerOptions": {
     "erasableSyntaxOnly": false
   },
-  "include": ["test/device-connector.integration.test.ts", "../neb/src/types/modules.d.ts"],
+  "include": ["test/device-connector.integration.test.ts", "test/desktop-viewer.test.ts", "../neb/src/types/modules.d.ts"],
   "exclude": []
 }

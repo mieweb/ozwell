@@ -180,7 +180,24 @@ describe('native backend server boundary', () => {
     expect(fake.a11y.act).toHaveBeenLastCalledWith('native-snapshot', 'e1', 'press', undefined);
   });
 
-  it('shows the native screenshot preview and refuses VNC explicitly', async () => {
+  it('enforces view-only mode on local HTTP input even with a valid Neb token', async () => {
+    const server = await buildServer({
+      config: { ...defaults('neb'), backend: 'macos', viewOnly: true, sharedAssets: ['desktop'] },
+      desktop: fake.desktop, a11y: null, token: TOKEN, version: 'test', ptyAvailable: false, log: pino({ level: 'silent' }),
+    });
+    try {
+      expect((await server.inject('/')).body).toContain('data-view-only="true"');
+      const caps = await server.inject({ url: '/api/v1/capabilities', headers: auth });
+      expect(caps.json().features.input.available).toBe(false);
+      for (const [kind, payload] of [['pointer', { action: 'move', x: 1, y: 2 }], ['keyboard', { action: 'type', text: 'x' }]] as const) {
+        const result = await server.inject({ method: 'POST', url: '/api/v1/input/' + kind, headers: auth, payload });
+        expect(result.statusCode).toBe(403);
+        expect(result.json().error.message).toContain('viewing only');
+      }
+    } finally { await server.close(); }
+  });
+
+  it('shows the native desktop viewer and refuses VNC explicitly', async () => {
     const page = await app.inject({ url: '/', headers: auth });
     expect(page.statusCode).toBe(200);
     expect(page.body).toContain('src="/static/native.js"');

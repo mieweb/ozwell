@@ -34,7 +34,8 @@ function page(title: string, content: string): string {
     .account p { margin: 0; }
     .panel { margin-top: 1.5rem; padding: clamp(1.1rem, 4vw, 1.8rem); background: #fff; border: 1px solid #cdd8d2; border-radius: .75rem; }
     .devices { margin: 1rem 0 0; padding: 0; list-style: none; }
-    .devices li { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: .75rem 0; border-top: 1px solid #dde5e0; }
+    .devices li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1rem; padding: .75rem 0; border-top: 1px solid #dde5e0; }
+    .devices .status { margin-left: auto; }
     .devices li:last-child { padding-bottom: 0; }
     ol { padding-left: 1.5rem; margin: 1.1rem 0 0; }
     ol li + li { margin-top: 1.1rem; }
@@ -151,14 +152,16 @@ export function browserPairing(
 
 export function browserHome(
   session: { user: string; displayName: string },
-  devices: ReadonlyArray<{ name: string; online: boolean; revoked: boolean }>,
+  devices: ReadonlyArray<{ device_id?: string; name: string; online: boolean; revoked: boolean; status?: { viewer?: { control: boolean } } | null }>,
   showSignOut: boolean,
   canAddDevice: boolean,
   guides: string,
 ): string {
   const deviceRows = devices.map(device => {
     const status = device.revoked ? 'Revoked' : device.online ? 'Online' : 'Offline';
-    return `<li><bdi>${escapeHtml(device.name)}</bdi><span class="status ${status.toLowerCase()}">${status}</span></li>`;
+    const desktop = device.online && !device.revoked && device.device_id && device.status?.viewer
+      ? `<a class="button" href="/devices/${encodeURIComponent(device.device_id)}/desktop">Open desktop</a>` : '';
+    return `<li><bdi>${escapeHtml(device.name)}</bdi><span class="status ${status.toLowerCase()}">${status}</span>${desktop}</li>`;
   }).join('\n');
   return page('Your devices · Ozwell Orchestrator', `
     <header>

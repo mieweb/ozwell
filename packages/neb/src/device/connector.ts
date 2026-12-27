@@ -148,7 +148,10 @@ export class DeviceConnector {
               socket.close(1000, 'Rotating device receipts');
             }
           }
-          if (this.socket === socket && !this.broker.draining) await this.sendStatus();
+          // Inventory is sent on the heartbeat and lease changes. Screen refreshes
+          // should not enumerate tools or write an inventory row for every image.
+          if (this.socket === socket && !this.broker.draining &&
+              (frame.action !== 'viewer' || this.broker.coordination().completion_unknown)) await this.sendStatus();
         }
       })().catch(() => socket.close(1008, 'Invalid device protocol'));
     });
