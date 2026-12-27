@@ -14,6 +14,13 @@ export interface ExecRequest {
   shell?: boolean;
 }
 
+/** Shell commands are complete command lines. Separate arguments require direct execution. */
+export function validateCommandArgs({ shell, args }: Pick<ExecRequest, 'shell' | 'args'>) {
+  if (shell && args?.length) {
+    throw new ApiError('invalid_request', 'Cannot combine shell=true with nonempty args. Supply a complete shell command or use shell=false for literal arguments.');
+  }
+}
+
 export interface ExecResult {
   exit_code: number | null;
   signal: string | null;
@@ -41,6 +48,7 @@ export function runCommand(req: ExecRequest, display: string | undefined, onChun
 }
 
 function run(req: ExecRequest, display: string | undefined, onChunk?: (c: ExecChunk) => void, signal?: AbortSignal): Promise<ExecResult> {
+  validateCommandArgs(req);
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const useShell = req.shell ?? (!req.args?.length && (process.platform === 'win32' || /[\s|&;<>$`*?]/.test(req.cmd)));

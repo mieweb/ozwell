@@ -9,6 +9,7 @@ import WebSocket from 'ws';
 import { defaults } from '../../src/config.js';
 import { UnsharedDesktop } from '../../src/neb/unshared-desktop.js';
 import { runCommand, type ExecResult } from '../../src/process/exec.js';
+import { Jobs } from '../../src/process/jobs.js';
 import { loadPty } from '../../src/process/pty.js';
 import { streamCommand } from '../../src/routes/exec.js';
 import { buildServer } from '../../src/server.js';
@@ -43,6 +44,30 @@ const post = (script: string) => new Promise<IncomingMessage>((resolve, reject) 
 const result: ExecResult = { stdout: '', stderr: '', exit_code: 0, signal: null, timed_out: false, truncated: false, duration_ms: 10 };
 const response = (write: (chunk: Buffer, encoding: string, done: (error?: Error | null) => void) => void) =>
   Object.assign(new Writable({ highWaterMark: 32 * 1024, write }), { writeHead: vi.fn() }) as unknown as FastifyReply['raw'];
+
+describe('command argument validation', () => {
+  it.each([
+    { mode: 'immediate', query: '', options: {} },
+    { mode: 'streamed', query: '?stream=1', options: {} },
+    { mode: 'background', query: '', options: { wait_ms: 0 } },
+  ])('rejects ambiguous $mode shell commands before dispatch', async ({ query, options }) => {
+    const start = vi.spyOn(Jobs.prototype, 'start').mockRejectedValue(new Error('unexpected job'));
+    vi.mocked(runCommand).mockResolvedValue(result);
+    try {
+      const res = await app.inject({
+        method: 'POST', url: '/api/v1/exec' + query, headers,
+        payload: { cmd: 'echo', shell: true, args: ['must not disappear'], ...options },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ error: { reason: 'invalid_request', message: expect.stringContaining('args') } });
+      expect(runCommand).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      start.mockRestore();
+      vi.mocked(runCommand).mockReset();
+    }
+  });
+});
 
 describe('live command NDJSON', () => {
   it('continues a delayed command after the complete POST body has arrived', async () => {

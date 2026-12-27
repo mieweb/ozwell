@@ -10,7 +10,7 @@ import { FsSafeError, type Root } from '@openclaw/fs-safe';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError, toApiError } from '../errors.js';
 import type { AppContext } from '../server.js';
-import { runCommand, type ExecRequest } from '../process/exec.js';
+import { runCommand, validateCommandArgs, type ExecRequest } from '../process/exec.js';
 import { MAX_WAIT_MS, jobsFor, summarize, type JobOffsets, type JobView } from '../process/jobs.js';
 import { loadPty } from '../process/pty.js';
 import { filePath, parseRange, removeTreeByEntry, signedUrl, verifySignature, withFiles, type SignMethod } from '../fs/index.js';
@@ -148,12 +148,12 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
         type: 'object', required: ['cmd'], additionalProperties: false,
         properties: {
           cmd: prop('string', 'Executable, or a shell command line when args is empty (/bin/sh on POSIX, PowerShell on Windows)', { minLength: 1 }),
-          args: prop('array', 'Arguments; when given, cmd runs directly without a shell', { items: { type: 'string' } }),
+          args: prop('array', 'Literal arguments for direct execution. A nonempty array is incompatible with shell=true.', { items: { type: 'string' } }),
           cwd: prop('string', 'Working directory'),
           env: prop('object', 'Extra environment variables', { additionalProperties: { type: 'string' } }),
           timeout_ms: prop('integer', 'Kill the process group after this long (default 60 s; 1 h for jobs)', { minimum: 1 }),
           stdin: prop('string', 'Text fed to standard input'),
-          shell: prop('boolean', 'Force or prevent using the platform shell (/bin/sh or PowerShell)'),
+          shell: prop('boolean', 'Use the platform shell (/bin/sh or PowerShell) for a complete command line, or false for direct execution. Omit args or pass [] with shell=true.'),
           wait_ms: prop('integer', `Run as a background job and wait up to this long for it (max ${MAX_WAIT_MS})`, { minimum: 0, maximum: MAX_WAIT_MS }),
         },
       },
@@ -171,11 +171,12 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     },
   }, async (req, reply) => {
     const body = req.body as ExecRequest & { wait_ms?: number };
+    // Reject ambiguous input before hijacking the response for a 200 stream.
+    validateCommandArgs(body);
     const stream = ['1', 'true'].includes((req.query as any).stream);
     if (body.wait_ms !== undefined && !stream) {
       // Wait, then hand off: 200 with the result if it finished, else 202 with a job to poll.
-      const shell = body.shell ?? !body.args?.length;
-      const id = await jobs.start({ command: body.cmd, args: shell ? undefined : body.args ?? [], shell, cwd: body.cwd, env: body.env, timeout_ms: body.timeout_ms, stdin: body.stdin });
+      const id = await jobs.start({ command: body.cmd, args: body.args, shell: body.shell, cwd: body.cwd, env: body.env, timeout_ms: body.timeout_ms, stdin: body.stdin });
       const v = await jobs.wait(id, body.wait_ms);
       return reply.code(v.state === 'running' ? 202 : 200).send(v);
     }

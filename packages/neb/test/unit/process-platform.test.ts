@@ -30,6 +30,14 @@ const workerJobs = (name: string) => {
 };
 const nodeJob = (script: string, extra: Partial<WorkerRequest> = {}) => ({ command: process.execPath, args: ['-e', script], shell: false, ...extra });
 
+it('refuses to discard separate arguments in shell mode before spawning a process or creating a job', async () => {
+  const jobs = workerJobs('conflicting-options');
+  const options = { shell: true, args: ['literal'] };
+  await expect(runCommand({ cmd: 'echo', ...options }, undefined)).rejects.toMatchObject({ reason: 'invalid_request' });
+  await expect(jobs.start({ command: 'echo', ...options })).rejects.toMatchObject({ reason: 'invalid_request' });
+  expect(await jobs.list()).toEqual([]);
+});
+
 it.skipIf(process.platform === 'win32')('runs a literal POSIX job executable with shell disabled and no arguments', async () => {
   const jobs = workerJobs('posix');
   const command = join(root, "owner's tool $HOME");

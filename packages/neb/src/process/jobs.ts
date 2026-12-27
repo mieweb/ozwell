@@ -11,6 +11,7 @@ import { mkdir, readdir, readFile, rm, stat, writeFile, open } from 'node:fs/pro
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { JobReceipt, WorkerRequest } from './job-worker.js';
+import { validateCommandArgs } from './exec.js';
 import { ApiError } from '../errors.js';
 import type { DesktopBackend } from '../backend.js';
 import { tracer, type Span } from '../tracing.js';
@@ -162,6 +163,7 @@ export class Jobs {
   }
 
   async start(req: JobStart): Promise<string> {
+    validateCommandArgs(req);
     // The command line itself is not recorded: it may carry secrets.
     // The slot is reserved before the await, so concurrent starts can't exceed the cap.
     const span = this.spans.size + this.starting < MAX_OPEN_SPANS

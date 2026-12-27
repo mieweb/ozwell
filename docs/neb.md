@@ -295,6 +295,11 @@ application. For this pilot, leave `CUA_DRIVER_EMBEDDED` unset; see the
 The user's Cua connection normally lives below `~/Library/Caches/cua-driver/`;
 do not share another account's socket or helper.
 
+For `POST /api/v1/exec`, pass an executable in `cmd` with literal arguments
+in `args`, or pass a complete command line in `cmd` with `shell: true`.
+Combining `shell: true` with nonempty `args` returns HTTP 400 before execution.
+Use `shell: false` to run an executable directly even when it takes no arguments.
+
 A detached worker enforces background job timeouts and handles cancellation
 even after the server restarts. Check the returned state after cancelling.
 If it is still `running`, poll again. A `lost` job has no confirmed outcome.
