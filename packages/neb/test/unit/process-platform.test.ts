@@ -49,7 +49,11 @@ describe('Windows process command boundaries', () => {
     const plan = commandPlan(text, undefined, true, 'win32');
     expect(plan.file).toBe('powershell.exe');
     expect(plan.args.slice(0, -1)).toEqual(['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand']);
-    expect(Buffer.from(plan.args.at(-1)!, 'base64').toString('utf16le')).toContain(text);
+    const script = Buffer.from(plan.args.at(-1)!, 'base64').toString('utf16le');
+    expect(script).toContain(text);
+    const preamble = script.slice(0, script.indexOf(text));
+    expect(preamble).toContain('[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)');
+    expect(preamble).toContain('$OutputEncoding = [Console]::OutputEncoding');
     expect(plan.args).not.toContain(text);
     const args = ['a & b', '$(literal)', "it's", '漢字'];
     expect(commandPlan('C:\\Program Files\\tool.exe', args, false, 'win32')).toEqual({ file: 'C:\\Program Files\\tool.exe', args });

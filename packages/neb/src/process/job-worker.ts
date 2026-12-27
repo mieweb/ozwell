@@ -13,7 +13,10 @@ export interface CommandPlan { file: string; args: string[] }
 export function commandPlan(cmd: string, args: string[] | undefined, shell: boolean, platform: NodeJS.Platform = process.platform): CommandPlan {
   if (!shell) return { file: cmd, args: args ?? [] };
   if (platform !== 'win32') return { file: '/bin/sh', args: ['-c', cmd] };
-  const script = `$ErrorActionPreference = 'Stop'; & { ${cmd}\n}; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }; if (-not $?) { exit 1 }`;
+  const script = `$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+& { ${cmd}\n}; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }; if (-not $?) { exit 1 }`;
   return { file: 'powershell.exe', args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')] };
 }
 

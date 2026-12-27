@@ -64,6 +64,21 @@ const END = { stdout: Number.MAX_SAFE_INTEGER, stderr: Number.MAX_SAFE_INTEGER }
 
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const usesShell = (req: JobStart) => req.shell ?? !req.args?.length;
+const continuation = (byte: number) => (byte & 0xc0) === 0x80;
+
+/** Leave at most three bytes of an unfinished UTF-8 character for the next poll. */
+function completeUtf8Length(bytes: Buffer) {
+  for (let i = bytes.length - 1; i >= Math.max(0, bytes.length - 3); i--) {
+    if (continuation(bytes[i])) continue;
+    if (bytes[i] < 0xc2) break;
+    // The streaming decoder holds valid prefixes and emits malformed bytes
+    // immediately. Re-encoding replacement characters would change byte offsets.
+    const tail = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(i), { stream: true });
+    if (!tail) return i;
+    break;
+  }
+  return bytes.length;
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const LIST_CONCURRENCY = 16;
 /** Job spans kept open at once; jobs started beyond this get no span. */
@@ -243,7 +258,7 @@ export class Jobs {
     return id;
   }
 
-  private async readFrom(path: string, offset: number) {
+  private async readFrom(path: string, offset: number, running: boolean) {
     let fh;
     try { fh = await open(path, 'r'); } catch { return { text: '', end: offset, truncated: false }; }
     try {
@@ -252,8 +267,18 @@ export class Jobs {
       let truncated = false;
       if (size - from > OUTPUT_CHUNK) { from = size - OUTPUT_CHUNK; truncated = true; } // newest output wins
       const buf = Buffer.alloc(size - from);
-      await fh.read(buf, 0, buf.length, from);
-      return { text: buf.toString('utf8'), end: size, truncated };
+      let read = 0;
+      while (read < buf.length) {
+        const { bytesRead } = await fh.read(buf, read, buf.length - read, from + read);
+        if (!bytesRead) break;
+        read += bytesRead;
+      }
+      // The tail cap may cut through the first character. Skip only its
+      // continuation bytes. At job completion decode any unfinished final bytes.
+      let start = 0;
+      if (truncated) while (start < Math.min(3, read) && continuation(buf[start])) start++;
+      const end = running ? completeUtf8Length(buf.subarray(0, read)) : read;
+      return { text: buf.toString('utf8', start, end), end: from + end, truncated };
     } finally { await fh.close(); }
   }
 
@@ -279,7 +304,10 @@ export class Jobs {
       // disappeared before persisting its receipt; its children may still live.
       state = alive(meta.pid) ? 'running' : meta.worker === 'node' ? 'lost' : cancelled ? 'cancelled' : 'lost';
     }
-    const [o, e] = await Promise.all([this.readFrom(join(dir, 'stdout'), offsets.stdout ?? 0), this.readFrom(join(dir, 'stderr'), offsets.stderr ?? 0)]);
+    const [o, e] = await Promise.all([
+      this.readFrom(join(dir, 'stdout'), offsets.stdout ?? 0, state === 'running'),
+      this.readFrom(join(dir, 'stderr'), offsets.stderr ?? 0, state === 'running'),
+    ]);
     const end = receipt?.finished ?? (exitText !== null ? (await stat(join(dir, 'exit'))).mtimeMs : Date.now());
     return {
       job_id: id, state, exit_code: state === 'exited' || state === 'timed_out' ? exit : null, command: meta.command,
