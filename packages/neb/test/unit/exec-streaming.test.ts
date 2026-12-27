@@ -122,6 +122,13 @@ describe('live command NDJSON', () => {
 });
 
 describe('PTY WebSocket output', () => {
+  it('rejects an unrelated browser origin before opening a cookie-authenticated terminal', async () => {
+    await expect(app.injectWS('/api/v1/pty', { headers: {
+      host: 'localhost:2069', origin: 'http://localhost:8083', cookie: 'ozwell_neb_token=test-stream',
+    } })).rejects.toThrow('Unexpected server response: 403');
+    expect(loadPty).not.toHaveBeenCalled();
+  });
+
   async function connect() {
     const client = new WebSocket(base.replace(/^http/, 'ws') + '/api/v1/pty', { headers });
     await once(client, 'open');

@@ -142,6 +142,11 @@ After upgrading Neb, reopen its startup access URL to sign in again. Browsers
 still send both cookies to every port on that hostname. Use separate hostnames
 or browser profiles to isolate credentials or to run multiple Neb viewers.
 
+Cookie-authenticated changes and WebSocket connections require a browser
+`Origin` matching the service's scheme, hostname and port. Reverse proxies
+must preserve the public `Host` and browser `Origin` and set `X-Forwarded-Proto`
+to the external scheme. API clients can send a Bearer token without an `Origin`.
+
 | State | Default path |
 |---|---|
 | Sharing policy | `~/.config/nebuchadnezzar/sharing.json` |
@@ -149,6 +154,10 @@ or browser profiles to isolate credentials or to run multiple Neb viewers.
 | Connector identity | `device.json` beside the selected token file |
 | Command-job state | `jobs/` beside the selected token file |
 | EMP latch | `neb.emp` beside the selected token file |
+
+For automatic token generation, leave the token path absent. Neb refuses to
+write a secret into an existing empty file. If you supply your own token file,
+restrict read access to the daemon account.
 
 On Windows, `~` is the daemon account's home, normally `$env:USERPROFILE`.
 Separate users have separate home defaults. Simultaneous agents under one account

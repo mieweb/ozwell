@@ -61,6 +61,15 @@ export function isSecure(req: FastifyRequest): boolean {
   return req.protocol === 'https';
 }
 
+function sameOrigin(req: FastifyRequest): boolean {
+  // Proxies must preserve the public Host. Fastify's trustProxy also accepts
+  // X-Forwarded-Host, which must not be allowed to select the trusted origin.
+  const host = req.headers.host;
+  if (!host || /[\s,\\/@?#]/.test(host)) return false;
+  const expected = URL.parse(`${isSecure(req) ? 'https' : 'http'}://${host}`);
+  return expected !== null && req.headers.origin === expected.origin;
+}
+
 function isExempt(req: FastifyRequest): boolean {
   const path = req.url.split('?')[0];
   if (path === '/health' && (req.method === 'GET' || req.method === 'HEAD')) return true;
@@ -102,6 +111,12 @@ export function registerAuth(app: FastifyInstance, opts: AuthOptions): void {
     if (isExempt(req)) return;
     const src = authenticate(token, req, opts.cookieName);
     if (src) {
+      // SameSite cookies can accompany requests from another port or sibling
+      // domain. A WebSocket starts as a GET but can carry interactive commands.
+      if (src === 'cookie' && (req.headers.upgrade || !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) && !sameOrigin(req)) {
+        const e = new ApiError('permission_denied', 'Cookie-authenticated changes and WebSockets require a matching Origin');
+        return reply.code(e.status).send(e.toBody());
+      }
       (req as FastifyRequest & { authSource: CredentialSource | null }).authSource = src;
       if (src === 'query' && isBrowserPage(req)) {
         const u = new URL(req.url, 'http://x');
