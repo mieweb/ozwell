@@ -359,7 +359,9 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     };
   };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances, !!provider.stop), ...proxied, ...(deps.devices ? deviceTools : [])] }));
+  const tools = [...managementTools(deps.maxInstances, !!provider.stop), ...proxied, ...(deps.devices ? deviceTools : [])];
+  const advertisedNames = new Set(tools.map(tool => tool.name));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
   server.setRequestHandler(CallToolRequestSchema, (req, extra): Promise<any> => {
     const { name } = req.params;
@@ -379,7 +381,9 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
         end = finishToolSpan(span, result);
         return result;
       } finally {
-        deps.metrics?.observeToolCall(name, end.outcome, (performance.now() - t0) / 1000, end.reason);
+        // The registry retains a counter and histogram for every distinct label.
+        const tool = advertisedNames.has(name) ? name : 'unknown';
+        deps.metrics?.observeToolCall(tool, end.outcome, (performance.now() - t0) / 1000, end.reason);
         span.end();
       }
     });

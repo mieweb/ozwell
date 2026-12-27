@@ -250,9 +250,27 @@ describe('tool-call error reasons', () => {
     expect(await counted(-6, 'other')).toBe(1);
   });
 
-  it('counts an unknown tool as invalid_request', async () => {
-    expect((await tool('no_such_tool', {})).isError).toBe(true);
-    expect(await metrics.registry.metrics()).toContain('ozwell_orchestrator_tool_calls_total{tool="no_such_tool",outcome="error",reason="invalid_request"} 1');
+  it('groups unadvertised names in both metrics while returning the requested name in errors', async () => {
+    // Other tests use the same registry, so compare the deltas for this batch.
+    const counts = async () => ({
+      calls: (await metrics.toolCalls.get()).values.find(v => v.labels.tool === 'unknown' &&
+        v.labels.outcome === 'error' && v.labels.reason === 'invalid_request')?.value ?? 0,
+      durations: (await metrics.toolCallDuration.get()).values.find(v => v.metricName?.endsWith('_count') &&
+        v.labels.tool === 'unknown' && v.labels.outcome === 'error')?.value ?? 0,
+    });
+    const before = await counts();
+    // This server has no device hub or provider.stop.
+    const names = ['list_devices', '__proto__', ...Array.from({ length: 12 }, (_, i) => `no_such_tool_${i}`)];
+    for (const name of names) {
+      expect(await tool(name, {})).toMatchObject({
+        isError: true, data: { error: { reason: 'invalid_request', message: `unknown tool ${name}` } },
+      });
+    }
+    expect(await counts()).toEqual({ calls: before.calls + names.length, durations: before.durations + names.length });
+    expect((await tool('stop_computer', {})).data.error.reason).toBe('feature_unsupported');
+    const body = await metrics.registry.metrics();
+    for (const name of [...names, 'stop_computer']) expect(body).not.toContain(`tool="${name}"`);
+    expect(body).toContain('tool="unknown",outcome="error",reason="feature_unsupported"');
   });
 });
 
