@@ -97,6 +97,7 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
           if (!allowsTool(config, name)) throw new ApiError('permission_denied', 'The device owner has not shared this tool');
           if (!DESKTOP_TOOLS.has(name)) return cb(...a);
           const run = async () => {
+            ctx.emergency?.assertSafe();
             if (!DESKTOP_READS.has(name)) {
               await requireDesktop(ctx);
               return cb(...a);

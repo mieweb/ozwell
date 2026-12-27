@@ -13,6 +13,7 @@ import { defaults } from '../../src/config.js';
 import { DeviceBroker } from '../../src/device/broker.js';
 import { DeviceConnector } from '../../src/device/connector.js';
 import type { DesktopLease } from '../../src/device/protocol.js';
+import { createNebRuntime } from '../../src/device/runtime.js';
 import { buildMcp } from '../../src/mcp/server.js';
 import { UnsharedDesktop } from '../../src/neb/unshared-desktop.js';
 import { buildServer, type AppContext } from '../../src/server.js';
@@ -28,6 +29,12 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   await rm(dir, { recursive: true, force: true, maxRetries: 3 });
 });
+
+function gate() {
+  let open!: () => void;
+  const wait = new Promise<void>(resolve => { open = resolve; });
+  return { wait, open };
+}
 
 function fixture(url?: string, promptEnrollmentKey?: () => Promise<string>) {
   const broker = new DeviceBroker(ledger, async () => {}, () => false);
@@ -57,7 +64,7 @@ describe('Neb device ledger startup', () => {
     const client = new Client({ name: 'local', version: '1' });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     try {
-      expect(() => broker.beginLocalControl()).toThrow();
+      await expect(broker.withLocalControl(async () => {})).rejects.toMatchObject({ reason: 'permission_denied' });
       await connector.start(url ? 'key' : undefined);
       expect(connect).toHaveBeenCalledTimes(url ? 1 : 0);
       expect(fetch).toHaveBeenCalledTimes(url ? 1 : 0);
@@ -116,34 +123,61 @@ describe('Neb device ledger startup', () => {
   it('keeps the identity locked until a local operation releases control', async () => {
     const { connector, broker, runtime } = fixture();
     await connector.start();
-    const release = broker.beginLocalControl();
+    const started = gate(), finish = gate();
+    const work = broker.withLocalControl(async () => { started.open(); await finish.wait; });
+    await started.wait;
+    const stop = vi.spyOn(broker, 'stop');
     const stopping = connector.stop();
     try {
-      await vi.waitFor(() => expect(runtime.close).toHaveBeenCalledOnce());
-      expect(() => broker.beginLocalControl()).toThrow();
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+      expect(runtime.close).not.toHaveBeenCalled();
+      await expect(broker.withLocalControl(async () => {})).rejects.toMatchObject({ reason: 'permission_denied' });
       await expect(fixture().connector.start()).rejects.toThrow('locked');
-    } finally { release(); await stopping; }
+    } finally { finish.open(); await Promise.all([work, stopping]); }
+    expect(runtime.close).toHaveBeenCalledOnce();
     await expect(readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('holds the lock until an admitted desktop operation finishes writing its receipt', async () => {
-    const { connector, broker, runtime } = fixture();
-    await connector.start();
-    const lease = await broker.handle({ type: 'request', action: 'acquire', id: 'lease', caller_id: 'a', ttl_ms: 30_000 }, vi.fn()) as DesktopLease;
-    let finish!: () => void;
-    const pending = new Promise<void>(resolve => { finish = resolve; });
-    const execute = vi.fn(() => pending);
-    const work = broker.handle({ type: 'request', action: 'call', name: 'click', id: 'call', caller_id: 'a', lease_id: lease.id, fence: lease.fence, arguments: {} }, execute);
+  it('drains admitted MCP desktop callbacks and their receipts before closing the runtime and unlocking', async () => {
+    // Use the real in-memory MCP transport. Only the backend is a stand-in.
+    const started = gate(), finish = gate();
+    const desktop = new UnsharedDesktop('macos');
+    Object.assign(desktop, { sessionStatus: async () => ({ state: 'available', session_id: 'test', session_generation: '1' }) });
+    const click = vi.spyOn(desktop, 'pointerAction').mockImplementation(async () => {
+      started.open();
+      await finish.wait;
+      return { delivery: 'foreground', pointer_moved: true, focus_changed: false, cursor: { x: 1, y: 2 } };
+    });
+    const ctx: AppContext = {
+      config: { ...defaults('neb'), backend: 'macos', sharedAssets: ['desktop'], exec: false, tokenFile: join(dir, 'token') },
+      desktop, log: pino({ level: 'silent' }), token: 'owner', version: 'test', a11y: null, ptyAvailable: false,
+    };
+    const runtime = createNebRuntime(ctx, stateFile);
+    const broker = ctx.broker = runtime.broker;
+    const connector = new DeviceConnector({ stateFile, runtime });
+    const close = vi.spyOn(runtime, 'close');
+    const stop = vi.spyOn(broker, 'stop');
     try {
-      await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+      await connector.start();
+      const lease = await broker.handle({ type: 'request', action: 'acquire', id: 'lease', caller_id: 'a', ttl_ms: 30_000 }, vi.fn()) as DesktopLease;
+      const work = broker.handle({ type: 'request', action: 'call', name: 'click', id: 'call', caller_id: 'a',
+        lease_id: lease.id, fence: lease.fence, arguments: { x: 1, y: 2 } }, runtime.call.bind(runtime));
+      const result = Promise.allSettled([work]);
+      await started.wait;
       const stopping = connector.stop();
-      await vi.waitFor(() => expect(runtime.close).toHaveBeenCalledOnce());
+      expect(connector.stop()).toBe(stopping);
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+      expect(close).not.toHaveBeenCalled();
       await expect(fixture().connector.start()).rejects.toThrow('locked');
-      finish();
-      await Promise.all([work, stopping]);
-      expect(JSON.parse(await readFile(ledger, 'utf8')).pending).toEqual([]);
+      expect(JSON.parse(await readFile(ledger, 'utf8')).pending).toContain('call');
+      finish.open();
+      await stopping;
+      expect(await result).toMatchObject([{ status: 'fulfilled', value: { content: [{ type: 'text' }] } }]);
+      expect(click).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledOnce();
+      expect(JSON.parse(await readFile(ledger, 'utf8'))).toMatchObject({ pending: [], uncertain: false });
       await expect(readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' });
-    } finally { finish(); await connector.stop(); }
+    } finally { finish.open(); await connector.stop(); await desktop.stop(); }
   });
 
   it('restores local-only state before binding the CLI listener and unlocks on listen failure', async () => {

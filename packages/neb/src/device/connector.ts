@@ -231,7 +231,10 @@ export class DeviceConnector {
     // Never release the lock while a pairing request can still save its identity.
     await this.starting?.catch(() => undefined);
     if (!this.lockOwned) return;
-    await Promise.all([this.brokerStarted && this.broker.stop(), this.options.runtime.close?.()]);
+    // Closing MCP rejects callers before their backend callbacks have finished.
+    // Keep the transport alive until admitted desktop work and its ledger writes settle.
+    if (this.brokerStarted) await this.broker.stop();
+    await this.options.runtime.close?.();
     this.releaseLock();
   }
 

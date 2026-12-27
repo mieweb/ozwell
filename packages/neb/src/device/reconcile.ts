@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url';
 /** Local operator action, never exposed as a remote tool or automatic recovery. */
 export async function reconcileDevice(stateFile: string, confirmedIdle: boolean) {
   if (!confirmedIdle) throw new Error('Stop the daemon and verify all desktop work is idle, then supply --confirm-idle');
-  await readFile(stateFile, 'utf8'); // Verify the selected connector identity exists, without printing it.
+  // Local-only daemons have a ledger and lock path but no enrollment identity.
+  // Validate the selected ledger under the same lock used for daemon startup.
   const lock = await open(`${stateFile}.lock`, 'wx', 0o600).catch((error) => {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('Connector is locked; stop it and resolve any stale lock before reconciliation');
     throw error;
@@ -15,7 +16,9 @@ export async function reconcileDevice(stateFile: string, confirmedIdle: boolean)
     await lock.writeFile(String(process.pid));
     const ledgerFile = `${stateFile}.lease.json`;
     const ledger = JSON.parse(await readFile(ledgerFile, 'utf8'));
-    if (!Number.isSafeInteger(ledger.fence) || ledger.fence < 0 || ledger.fence >= Number.MAX_SAFE_INTEGER - 1)
+    if (!Number.isSafeInteger(ledger?.fence) || ledger.fence < 0 || ledger.fence >= Number.MAX_SAFE_INTEGER - 1 ||
+        !Array.isArray(ledger.pending) || !ledger.pending.every((id: unknown) => typeof id === 'string') ||
+        (ledger.uncertain !== undefined && typeof ledger.uncertain !== 'boolean'))
       throw new Error('Invalid fencing ledger; cannot reconcile');
     const next = { fence: ledger.fence + 1, pending: [], uncertain: false };
     const file = await open(`${ledgerFile}.tmp`, 'w', 0o600);

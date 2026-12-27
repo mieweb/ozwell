@@ -599,9 +599,10 @@ request. Wait for the device to catch up before retrying that request.
 
 A dispatched call that loses its result may have completed. Treat
 `completion_unknown` as an operator reconciliation task, never a reason to repeat
-a mutation. The local broker persists fencing and unfinished desktop work; status
-can report `coordination.completion_unknown` even with no current lease. After a
-restart, new desktop work remains blocked until uncertain occupancy is resolved.
+a mutation. The broker records unfinished local HTTP and MCP desktop operations
+as well as work received through Orchestrator. A restart during either kind of
+work blocks further desktop access until reconciliation, even without a lease.
+The device can report `coordination.completion_unknown` in this state.
 
 After stopping the daemon and verifying that the actual work has ended and the
 desktop is idle, run this locally from the repository root:
@@ -611,7 +612,9 @@ node packages/neb/dist/device/reconcile.js \
   --state-file "$HOME/.config/nebuchadnezzar/device.json" --confirm-idle
 ```
 
-This takes the same connector identity lock, advances fencing and clears the
+Use the daemon's configured state path even in local-only mode, where the
+identity file may be absent. The command requires its adjacent `.lease.json`
+ledger. It takes the same connector identity lock, advances fencing and clears the
 uncertain ledger. It cannot stop or undo work. Do not discard the identity or
 ledger to bypass uncertainty; remove a stale `.lock` only after verifying that
 its owner is no longer running. Windows power-loss durability remains a native

@@ -13,7 +13,7 @@ export class DeviceBroker {
   private fence = 0;
   private lease: DesktopLease | null = null;
   private localOperations = 0;
-  private localIdle?: () => void;
+  private localAdmission?: Promise<void>;
   private pending = new Set<string>();
   private uncertain = false;
   private writes: Promise<unknown> = Promise.resolve();
@@ -54,7 +54,10 @@ export class DeviceBroker {
   }
 
   private persist() {
-    const content = JSON.stringify({ fence: this.fence, pending: [...this.pending], uncertain: this.uncertain });
+    const pending = [...this.pending];
+    // Keep the local marker in every snapshot, including channel disconnects.
+    if (this.localOperations) pending.push('local');
+    const content = JSON.stringify({ fence: this.fence, pending, uncertain: this.uncertain });
     const task = this.writes.then(async () => {
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
       const file = await open(`${this.path}.tmp`, 'w', 0o600);
@@ -74,28 +77,26 @@ export class DeviceBroker {
     return this.lease ? { ...this.lease } : null;
   }
 
-  /** Reserve the desktop for an existing local HTTP, MCP or streaming operation.
-   * Call the returned closure when the actual operation (or socket) finishes.
-   * An async acquire rechecks this count after probing the OS session.
-   */
-  beginLocalControl(): () => void {
+  /** Overlapping local HTTP and MCP calls share one durable reservation. */
+  async withLocalControl<T>(work: () => Promise<T>): Promise<T> {
     if (!this.started || this.current() || this.pending.size || this.uncertain)
       throw new ApiError('permission_denied', 'Desktop is reserved or awaiting reconciliation');
+    // Exclude remote grants immediately, but dispatch nothing until the marker
+    // is durable. A crash at any point during the callback then fails closed.
     this.localOperations++;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
+    const admission = this.localAdmission ??= this.persist();
+    const operation = admission.then(() => {
+      if (!this.started) throw new ApiError('permission_denied', 'Desktop coordination is stopping');
+      return work();
+    }).finally(() => {
       if (--this.localOperations === 0) {
-        this.localIdle?.();
-        this.localIdle = undefined;
+        this.localAdmission = undefined;
+        return this.persist();
       }
-    };
-  }
-
-  async withLocalControl<T>(work: () => Promise<T>): Promise<T> {
-    const release = this.beginLocalControl();
-    try { return await work(); } finally { release(); }
+    });
+    this.desktopOperations.add(operation);
+    try { return await operation; }
+    finally { this.desktopOperations.delete(operation); }
   }
 
   coordination() { return { completion_unknown: this.uncertain }; }
@@ -249,9 +250,8 @@ export class DeviceBroker {
   /** The identity lock must outlive every in-flight operation's final ledger write. */
   async stop() {
     this.started = false;
-    await this.disconnect();
-    if (this.localOperations) await new Promise<void>(resolve => { this.localIdle = resolve; });
-    await Promise.allSettled(this.desktopOperations);
+    try { await this.disconnect(); }
+    finally { await Promise.allSettled(this.desktopOperations); }
     await this.writes;
   }
 

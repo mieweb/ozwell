@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -83,15 +83,70 @@ describe('local device resource broker', () => {
     expect(f.execute).not.toHaveBeenCalled();
   });
 
-  it('holds legacy local admission until the work returns and excludes a concurrent remote lease', async () => {
+  it('reserves immediately and journals local work before dispatch until the last overlapping call finishes', async () => {
     const f = await fixture();
-    let finish!: () => void;
-    const work = f.broker.withLocalControl(() => new Promise<void>(resolve => { finish = resolve; }));
+    const pending = async () => JSON.parse(await readFile(f.path, 'utf8')).pending;
+    let finish!: () => void, started!: (entries: string[]) => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const admitted = new Promise<string[]>(resolve => { started = resolve; });
+    const work = f.broker.withLocalControl(async () => {
+      started(await pending());
+      await gate;
+    });
     await expect(f.acquire('a')).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(await admitted).toHaveLength(1);
+    await f.broker.withLocalControl(async () => { expect(await pending()).toHaveLength(1); });
+    await f.broker.disconnect();
+    expect(await pending()).toHaveLength(1);
+    await expect(f.acquire('b')).rejects.toMatchObject({ reason: 'permission_denied' });
     finish();
     await work;
+    expect(await pending()).toEqual([]);
     await f.acquire('a', 'retry');
     await expect(f.broker.withLocalControl(async () => true)).rejects.toMatchObject({ reason: 'permission_denied' });
+  });
+
+  it('requires reconciliation on a local-only restart after an interrupted callback', async () => {
+    const f = await fixture();
+    // Copy the on-disk state during the callback to model an abrupt exit without
+    // having two brokers concurrently modify the same file.
+    const state = f.path + '.local';
+    const ledger = state + '.lease.json';
+    await f.broker.withLocalControl(async () => writeFile(ledger, await readFile(f.path)));
+    const afterCrash = new DeviceBroker(ledger, async () => {}, () => true);
+    await afterCrash.start();
+    expect(afterCrash.coordination().completion_unknown).toBe(true);
+    await expect(afterCrash.withLocalControl(f.execute)).rejects.toThrow('reconciliation');
+    await expect(afterCrash.handle({ type: 'request', id: 'new', action: 'acquire', caller_id: 'remote', ttl_ms: 1000 }, f.execute))
+      .rejects.toThrow('reconciliation');
+    expect(f.execute).not.toHaveBeenCalled();
+    await afterCrash.stop();
+    await expect(readFile(state)).rejects.toMatchObject({ code: 'ENOENT' });
+    await reconcileDevice(state, true);
+    const recovered = new DeviceBroker(ledger, async () => {}, () => true);
+    await recovered.start();
+    await expect(recovered.withLocalControl(f.execute)).resolves.toEqual({ ok: true });
+    await recovered.stop();
+    await expect(readFile(state)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('clears the local marker on callback rejection but never dispatches if journaling fails', async () => {
+    const f = await fixture();
+    await expect(f.broker.withLocalControl(async () => { throw new Error('invalid request'); })).rejects.toThrow('invalid request');
+    expect(JSON.parse(await readFile(f.path, 'utf8')).pending).toEqual([]);
+    await mkdir(f.path + '.tmp');
+    await expect(f.broker.withLocalControl(f.execute)).rejects.toThrow();
+    expect(f.execute).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch when shutdown starts during the local admission write', async () => {
+    const f = await fixture();
+    const work = f.broker.withLocalControl(f.execute);
+    const stopping = f.broker.stop();
+    await expect(work).rejects.toMatchObject({ reason: 'permission_denied' });
+    await stopping;
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(JSON.parse(await readFile(f.path, 'utf8')).pending).toEqual([]);
   });
 
   it('allows enabled user shell while desktop is locked and denies unknown tools', async () => {
@@ -226,6 +281,17 @@ describe('local device resource broker', () => {
     await expect(f.broker.handle({ ...request, caller_id: 'b' }, f.execute)).rejects.toMatchObject({ reason: 'invalid_request' });
     await expect(f.broker.handle({ ...request, name: 'read_file' }, f.execute)).rejects.toMatchObject({ reason: 'invalid_request' });
     expect(f.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to reconcile a missing or malformed local-only ledger', async () => {
+    const f = await fixture();
+    const state = f.path + '.local';
+    await expect(reconcileDevice(state, true)).rejects.toMatchObject({ code: 'ENOENT' });
+    const invalid = JSON.stringify({ fence: 2, pending: 'invalid' });
+    await writeFile(state + '.lease.json', invalid);
+    await expect(reconcileDevice(state, true)).rejects.toThrow('Invalid fencing ledger');
+    expect(await readFile(state + '.lease.json', 'utf8')).toBe(invalid);
+    await expect(readFile(state + '.lock')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('requires explicit local reconciliation with an exclusive daemon lock and advances fencing', async () => {

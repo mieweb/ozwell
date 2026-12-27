@@ -195,6 +195,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     const handler = route.handler;
     route.handler = async function (req, reply) {
       const run = async () => {
+        ctx.emergency?.assertSafe();
         // Finding elements uses POST. The bounds update reads the window again after a delay.
         if (req.method === 'GET' || req.method === 'HEAD' || route.url === '/api/v1/a11y/find' || route.url === '/api/v1/windows/:id/bounds') {
           const verify = await beginDesktopRead(ctx);
