@@ -218,6 +218,7 @@ function finishToolSpan(span: Span, result: any): { outcome: 'ok' | 'error'; rea
 // Both HTTP modes build a fresh MCP server per request. Coordinate on the
 // shared provider so each owner sees prior creates before checking quota.
 const createQueues = new WeakMap<Provider, Map<string, Promise<void>>>();
+const activeStarts = new WeakMap<Provider, Map<string, { owner: string; result: ReturnType<typeof waitReady> }>>();
 
 async function admitCreate<T>({ provider, maxInstances }: OrchestratorDeps, owner: string, work: () => Promise<T>): Promise<T> {
   if (maxInstances === undefined) return work();
@@ -287,6 +288,43 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
 
   const waitForMine = (c: Computer, starting = false) =>
     waitReady(provider, requireOwned(c, c.id, user.id), deps.readyTimeoutMs ?? CREATE_WAIT_MS, starting);
+
+  const startComputer = async (initial: Computer) => {
+    const { id } = initial;
+    // Every caller has done its own ownership lookup. Never share an old
+    // owner's start result or provider error after an instance ID is reused.
+    let starts = activeStarts.get(provider);
+    const active = starts?.get(id);
+    if (active) {
+      if (active.owner !== user.id) throw new InstanceError('target_unavailable', 'computer allocation changed; call list_computers');
+      linkOp(ops?.inFlight(id));
+      return active.result;
+    }
+    if (!initial.stopped || settling(initial)) {
+      linkOp(ops?.inFlight(id));
+      return waitForMine(initial, initial.stopped);
+    }
+    if (!starts) {
+      starts = new Map();
+      activeStarts.set(provider, starts);
+    }
+    // Recheck inside admission. A delayed lookup can outlive another start,
+    // and starting an already running computer can restart it.
+    const result = Promise.resolve().then(async () => {
+      const current = await mine(id);
+      if (!current.stopped || settling(current)) {
+        linkOp(ops?.inFlight(id));
+        return waitForMine(current, current.stopped);
+      }
+      const started = await operation('start', id, () => provider.start(id));
+      deps.cache?.delete(id); // another lookup may have cached the old URL while starting
+      // The provider can continue reporting stopped while it boots.
+      return waitForMine(requireOwned(started, id, user.id), true);
+    });
+    starts.set(id, { owner: user.id, result });
+    try { return await result; }
+    finally { starts.delete(id); }
+  };
 
   /** For desktop tools: a cached running computer, else a fresh lookup. */
   const target = async (id: unknown): Promise<{ c: Computer; hit: boolean }> => {
@@ -380,16 +418,9 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
           return observed(c, ready);
         }
         case 'start_computer': {
-          const c0 = await mine(args.instance_id);
-          // Only stopped ones: a provider's start may restart a running computer.
-          // A start already in flight (another call) is joined, not counted twice.
-          // A computer still being created isn't started again (on opensource-server that
-          // would queue a restart job against it): it is waited for like get_computer.
-          const stopped = c0.stopped && !settling(c0);
-          const started = stopped ? await operation('start', c0.id, () => provider.start(c0.id)) : c0;
-          deps.cache?.delete(c0.id); // its URL may change on start: the next desktop call looks it up
-          if (!stopped) linkOp(ops?.inFlight(c0.id));
-          const { c, ready } = await waitForMine(started, c0.stopped);
+          const initial = await mine(args.instance_id);
+          deps.cache?.delete(initial.id); // its URL may change on start
+          const { c, ready } = await startComputer(initial);
           return observed(c, ready);
         }
         case 'stop_computer': {

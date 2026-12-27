@@ -5,6 +5,10 @@ import { DEVICE_PROTOCOL, HEARTBEAT_MS, MAX_FRAME_BYTES, deviceHelloPayload } fr
 import type { ComputerDeviceStatus, DeviceRequest, DeviceResult } from '../../neb/src/device/protocol.ts';
 import { DeviceError, DeviceStore, type DeviceRecord } from './device-store.ts';
 
+// requesterOf limits labels by UTF-16 code unit. encodeURIComponent emits
+// at most nine characters per unit (twelve per surrogate pair), plus the slash.
+const MAX_LEASE_OWNER_LENGTH = (256 + 64) * 9 + 1;
+
 const statusSchema = z.object({
   name: z.string().max(128), platform: z.string().max(64), hostname: z.string().max(256),
   backend: z.enum(['x11', 'macos', 'windows']),
@@ -17,7 +21,7 @@ const statusSchema = z.object({
   shell_available: z.boolean(), tools: z.array(z.string().min(1).max(128)).max(512),
   shared_assets: z.array(z.enum(['desktop', 'shell', 'files'])).max(3).optional(),
   desktop_available: z.boolean().optional(), files_available: z.boolean().optional(),
-  lease: z.object({ id: z.string().max(256), owner: z.string().max(1024), fence: z.number().int().nonnegative(), expires_at: z.number().finite() }).nullable(),
+  lease: z.object({ id: z.string().max(256), owner: z.string().max(MAX_LEASE_OWNER_LENGTH), fence: z.number().int().nonnegative(), expires_at: z.number().finite() }).nullable(),
   coordination: z.object({ completion_unknown: z.boolean() }).optional(),
   features: z.record(z.string(), z.object({ available: z.boolean(), limitation: z.string().optional() })).optional(),
 });
@@ -147,8 +151,11 @@ export class DeviceHub {
     if (channel.pending.size >= 64) throw new DeviceError('rate_limited', 'device request queue is full', 429);
     const requestId = randomUUID();
     const frame = JSON.stringify({ ...body, type: 'request', id: requestId });
-    if (Buffer.byteLength(frame) > MAX_FRAME_BYTES)
+    const bytes = Buffer.byteLength(frame);
+    if (bytes > MAX_FRAME_BYTES)
       throw new DeviceError('limit_exceeded', 'Routed device request exceeds the channel frame limit', 413);
+    if (channel.socket.bufferedAmount + bytes > MAX_FRAME_BYTES)
+      throw new DeviceError('rate_limited', 'device request buffer is full', 429);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         channel.pending.delete(requestId);

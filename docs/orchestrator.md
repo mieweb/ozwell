@@ -583,8 +583,10 @@ lease generations. They do not automatically replay mutations.
 Neb keeps up to 2,048 receipts and 64 MiB of serialized results per connection.
 When the count limit is reached or less than one full frame of space remains,
 Neb stops admitting new requests, finishes pending calls and reconnects. Acquire
-a fresh lease after reconnecting. A routed request larger than 16 MiB is
-rejected before dispatch, leaving the connection available for other calls.
+a fresh lease after reconnecting. The Orchestrator rejects a request larger
+than 16 MiB before dispatch. If the request and the device's queued outbound
+data together exceed 16 MiB, it returns `rate_limited` without sending the
+request. Wait for the device to catch up before retrying that request.
 
 A dispatched call that loses its result may have completed. Treat
 `completion_unknown` as an operator reconciliation task, never a reason to repeat
@@ -596,7 +598,7 @@ After stopping the daemon and verifying that the actual work has ended and the
 desktop is idle, run this locally from the repository root:
 
 ```bash
-node dist/device/reconcile.js \
+node packages/neb/dist/device/reconcile.js \
   --state-file "$HOME/.config/nebuchadnezzar/device.json" --confirm-idle
 ```
 

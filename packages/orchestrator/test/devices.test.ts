@@ -62,7 +62,8 @@ async function connect(device: Awaited<ReturnType<typeof enroll>>, onRequest: (r
       if (frame.type === 'request') { calls.push(frame); onRequest(frame, socket); }
     });
   });
-  await vi.waitFor(async () => expect((await api('GET', `/api/v1/devices/${device.device_id}`)).data.status).not.toBeNull());
+  const owner = service.store.get(device.device_id)!.owner;
+  await vi.waitFor(async () => expect((await api('GET', `/api/v1/devices/${device.device_id}`, undefined, owner)).data.status).not.toBeNull());
   return { socket, calls };
 }
 
@@ -140,6 +141,39 @@ describe('registered device pilot', () => {
     expect(await api('POST', url, payload, 'alice', '/'.repeat(64))).toMatchObject({ code: 413, data: { error: { reason: 'limit_exceeded' } } });
     expect((await api('POST', url, { name: 'get_session' })).code).toBe(200);
     expect(connector.calls).toMatchObject([{ name: 'get_session' }]);
+  });
+
+  it('checks queued bytes plus the complete UTF-8 request before registering or dispatching it', async () => {
+    const device = await enroll();
+    const connector = await connect(device);
+    const channel = service.hub['channels'].get(device.device_id)!;
+    const body = { action: 'call', name: 'run_command', arguments: { command: 'é🦉' }, caller_id: 'alice/agent' } as const;
+    const frameBytes = Buffer.byteLength(JSON.stringify({ ...body, type: 'request', id: '0'.repeat(36) }));
+    const buffered = vi.spyOn(channel.socket, 'bufferedAmount', 'get').mockReturnValue(MAX_FRAME_BYTES - frameBytes + 1);
+    const send = vi.spyOn(channel.socket, 'send');
+    const call = () => service.hub.request('alice', device.device_id, body);
+    await expect(call()).rejects.toMatchObject({ statusCode: 429, reason: 'rate_limited' });
+    expect(channel.pending.size).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+    buffered.mockReturnValue(MAX_FRAME_BYTES - frameBytes);
+    await expect(call()).resolves.toHaveProperty('content');
+    expect(connector.calls).toHaveLength(1);
+  });
+
+  it.each(['é', '漢', '🦉'])('accepts lease inventory for maximum-length labels containing %s', async character => {
+    const owner = character.repeat(256 / character.length), agent = character.repeat(64 / character.length);
+    const device = await enroll(owner);
+    const expected = encodeURIComponent(owner) + '/' + encodeURIComponent(agent);
+    expect(expected.length).toBeGreaterThan(1024);
+    const connector = await connect(device, (request, socket) => {
+      const lease = { id: 'lease', owner: request.caller_id, fence: 1, expires_at: Date.now() + 60_000 };
+      socket.send(JSON.stringify({ type: 'status', status: { ...inventory, lease } }));
+      socket.send(JSON.stringify({ type: 'result', id: request.id, result: lease }));
+    });
+    const url = `/api/v1/devices/${device.device_id}`;
+    expect(await api('POST', url + '/acquire', {}, owner, agent)).toMatchObject({ code: 200, data: { owner: expected } });
+    expect(connector.calls[0].caller_id).toBe(expected);
+    expect((await api('GET', url, undefined, owner, agent)).data).toMatchObject({ online: true, status: { lease: { owner: expected } } });
   });
 
   it('forwards lease operations and fenced desktop calls without fabricating ownership', async () => {
