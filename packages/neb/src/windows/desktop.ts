@@ -128,6 +128,10 @@ export class WindowsDesktop implements DesktopBackend {
     return result;
   }
   async accessibilityAvailable() { return this.nativeCall(async () => true); }
+  private requireGeometryEpoch(expected: number) {
+    // The epoch also advances on an observed lock, logon change or disconnect.
+    if (this.geometryEpoch !== expected) throw new ApiError('stale_geometry', 'Windows session or display changed; take a new screenshot');
+  }
   private updateGeometry(width: number, height: number, scale = this.geometry.scale) {
     if (![width, height, scale].every(value => Number.isFinite(value) && value > 0)) throw unsupported('screenshot', 'Cua Driver returned invalid primary-display geometry');
     if (width !== this.geometry.width || height !== this.geometry.height || scale !== this.geometry.scale) {
@@ -169,6 +173,8 @@ export class WindowsDesktop implements DesktopBackend {
 
   async screenshot(options: ScreenshotOptions = {}): Promise<ScreenshotResult> {
     if (options.cursor || options.ocr) throw unsupported('screenshot', 'Cursor capture and OCR are not implemented in the Windows backend');
+    await this.requireAvailable();
+    const startingEpoch = this.geometryEpoch;
     let window: { wid: number; bounds: Bounds } | undefined;
     if (options.window) {
       const wid = await this.windows.resolve(options.window);
@@ -176,7 +182,9 @@ export class WindowsDesktop implements DesktopBackend {
     }
     const capture = await this.nativeCall(client => client.capture());
     await this.requireAvailable();
+    this.requireGeometryEpoch(startingEpoch);
     this.updateGeometry(capture.screenWidth, capture.screenHeight);
+    const geometryEpoch = this.geometryEpoch;
     if (capture.width !== capture.screenWidth || capture.height !== capture.screenHeight) throw new ApiError('internal', 'Windows native capture must use full physical-pixel resolution');
     const root = { width: capture.screenWidth, height: capture.screenHeight };
     let region = options.region ?? { x: 0, y: 0, w: root.width, h: root.height };
@@ -195,7 +203,9 @@ export class WindowsDesktop implements DesktopBackend {
     else if (format === 'webp') image = image.webp({ quality: options.quality ?? 80 });
     else image = image.png();
     const data = await image.toBuffer();
-    const entry = this.registry.add({ origin: { x: region.x, y: region.y }, scale: region.w / fit.width, imageSize: { width: fit.width, height: fit.height }, nativeSize: { width: region.w, height: region.h }, root, geometryEpoch: this.geometryEpoch, window });
+    await this.requireAvailable();
+    this.requireGeometryEpoch(geometryEpoch);
+    const entry = this.registry.add({ origin: { x: region.x, y: region.y }, scale: region.w / fit.width, imageSize: { width: fit.width, height: fit.height }, nativeSize: { width: region.w, height: region.h }, root, geometryEpoch, window });
     return { data, contentType: CONTENT_TYPES[format], format, entry };
   }
 
@@ -269,15 +279,20 @@ export class WindowsDesktop implements DesktopBackend {
     if (request.count !== undefined && (!Number.isInteger(request.count) || request.count < 1 || request.count > 3)) throw new ApiError('invalid_request', 'Windows click count must be between 1 and 3');
     return this.runInput(async () => {
       await this.refresh();
+      const geometryEpoch = this.geometryEpoch;
       const target = await this.point(request), before = await this.nativeCall(client => client.cursor());
       const point = target ?? before;
       if (point.x < 0 || point.y < 0 || point.x >= this.geometry.width || point.y >= this.geometry.height) throw new ApiError('invalid_request', 'input must target the primary display');
-      if (request.action === 'move') {
-        if (!target) throw new ApiError('invalid_request', 'move requires x and y');
-        await this.nativeCall(client => client.move(point.x, point.y));
-      } else if (request.action === 'click') await this.nativeCall(client => client.click(point.x, point.y, button, request.count ?? 1));
-      else if (request.action === 'scroll') await this.nativeCall(client => client.scroll(point.x, point.y, request.dx ?? 0, request.dy ?? 0));
-      else throw new ApiError('invalid_request', `unknown pointer action: ${request.action}`);
+      await this.nativeCall(client => {
+        this.requireGeometryEpoch(geometryEpoch);
+        if (request.action === 'move') {
+          if (!target) throw new ApiError('invalid_request', 'move requires x and y');
+          return client.move(point.x, point.y);
+        }
+        if (request.action === 'click') return client.click(point.x, point.y, button, request.count ?? 1);
+        if (request.action === 'scroll') return client.scroll(point.x, point.y, request.dx ?? 0, request.dy ?? 0);
+        throw new ApiError('invalid_request', `unknown pointer action: ${request.action}`);
+      });
       return this.finish(before, principal);
     });
   }

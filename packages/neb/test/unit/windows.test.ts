@@ -50,6 +50,48 @@ describe('Windows native desktop', () => {
     expect((await desktop.displays())[0]).toMatchObject({ bounds: { width: 200, height: 100 }, scale: 1.5 });
   });
 
+  it.each(['logon change', 'lock and unlock'])('discards a frame captured across a %s', async change => {
+    const { desktop, client, session } = await fixture();
+    const add = vi.spyOn(desktop.registry, 'add');
+    const capture = client.capture.getMockImplementation()!;
+    client.capture.mockImplementationOnce(async () => {
+      const frame = await capture();
+      if (change === 'logon change') session.session_generation = 'SID:3:logon2';
+      else {
+        session.state = 'locked';
+        await desktop.sessionStatus();
+        session.state = 'available';
+      }
+      return frame;
+    });
+    await expect(desktop.screenshot()).rejects.toMatchObject({ reason: 'stale_geometry' });
+    expect(add).not.toHaveBeenCalled();
+    await desktop.screenshot();
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks the session before registering a processed window crop', async () => {
+    const { desktop, client, session, window } = await fixture();
+    const add = vi.spyOn(desktop.registry, 'add');
+    client.windows.mockImplementation(async () => {
+      if (client.capture.mock.calls.length) session.session_generation = 'SID:3:logon2';
+      return [window];
+    });
+    await expect(desktop.screenshot({ window: '0x20000000000001' })).rejects.toMatchObject({ reason: 'stale_geometry' });
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it.each(['click', 'move', 'scroll'] as const)('blocks %s when the logon changes after resolving screenshot coordinates', async action => {
+    const { desktop, client, session } = await fixture();
+    const { entry } = await desktop.screenshot();
+    client.cursor.mockImplementationOnce(async () => {
+      session.session_generation = 'SID:3:logon2';
+      return { x: 0, y: 0 };
+    });
+    await expect(desktop.pointerAction({ action, x: 10, y: 5, screenshot_id: entry.id })).rejects.toMatchObject({ reason: 'stale_geometry' });
+    expect(client[action]).not.toHaveBeenCalled();
+  });
+
   it('preserves bigint HWNDs through legacy numeric controller handles and crop metadata', async () => {
     const { desktop, window } = await fixture();
     const listed = await desktop.ctl().windows.list();
