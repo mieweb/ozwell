@@ -14,6 +14,10 @@ import { defaults } from '../../src/config.js';
 import { ScreenshotRegistry } from '../../src/coords.js';
 import { EventBus, Presence } from '../../src/presence/index.js';
 import { DeviceBroker } from '../../src/device/broker.js';
+import { MacDesktop } from '../../src/macos/desktop.js';
+import { MacA11y } from '../../src/macos/a11y.js';
+import { WindowsDesktop } from '../../src/windows/desktop.js';
+import { WindowsA11y } from '../../src/windows/a11y.js';
 import type { DesktopSessionStatus } from '../../src/session.js';
 import type { DesktopLease } from '../../src/device/protocol.js';
 import { buildServer } from '../../src/server.js';
@@ -140,17 +144,22 @@ describe('local desktop health', () => {
     } finally { finish?.(); await close(); }
   });
 
-  it('bounds a stalled health probe, avoids overlapping retries, and recovers after settlement', async () => {
+  it('bounds one stalled readiness probe across health and capabilities and recovers after settlement', async () => {
     const { app, desktop, available, close } = await fixture('macos');
     let finish!: () => void;
     desktop.sessionStatus.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(available); }));
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const poll = app.inject('/health').then(r => r.statusCode);
+      const capabilities = app.inject({ url: '/api/v1/capabilities', headers: auth }).then(r => r.json());
       await new Promise(resolve => setImmediate(resolve));
       expect(desktop.sessionStatus).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(3000);
       expect(await poll).toBe(503);
+      expect(await capabilities).toMatchObject({
+        display: { connected: false, error: expect.stringContaining('timed out') },
+        features: { input: { available: false }, a11y: { available: false } },
+      });
       expect((await app.inject('/health')).statusCode).toBe(503);
       expect(desktop.sessionStatus).toHaveBeenCalledOnce();
       finish();
@@ -161,15 +170,85 @@ describe('local desktop health', () => {
     } finally { finish?.(); vi.useRealTimers(); await close(); }
   });
 
-  it.each([{ kind: 'macos', shared: false }, { kind: 'x11', shared: true }] as const)(
-    'skips native health probes for $kind with shared=$shared', async ({ kind, shared }) => {
+  it.each([{ kind: 'macos', shared: false }, { kind: 'windows', shared: false }, { kind: 'x11', shared: true }] as const)(
+    'skips native readiness probes for $kind with shared=$shared', async ({ kind, shared }) => {
       const { app, desktop, close } = await fixture(kind, shared);
       try {
         expect((await app.inject('/health')).statusCode).toBe(204);
+        const caps = await app.inject({ url: '/api/v1/capabilities', headers: auth });
+        expect(caps.statusCode).toBe(200);
+        expect(caps.json().display.connected).toBe(shared);
         expect(desktop.sessionStatus).not.toHaveBeenCalled();
         if (!shared) expect(desktop.status).not.toHaveBeenCalled();
       } finally { await close(); }
     });
+});
+
+describe('native capability freshness', () => {
+  it.each([
+    { kind: 'macos', enabled: true }, { kind: 'macos', enabled: false },
+    { kind: 'windows', enabled: true }, { kind: 'windows', enabled: false },
+  ] as const)('checks $kind login, geometry and permissions with accessibility enabled=$enabled', async ({ kind, enabled }) => {
+    const session: DesktopSessionStatus = { state: 'locked', session_id: 'fixture', session_generation: '1' };
+    const probe = vi.fn(async () => ({ ...session }));
+    let width = 120;
+    const unexpected = vi.fn(async (): Promise<never> => { throw new Error('Readiness must not access desktop content or send input'); });
+    const driver = {
+      start: vi.fn(async () => {}), stop: vi.fn(async () => {}),
+      permissions: vi.fn(async () => ({ accessibility: true, screenRecording: true })),
+      screen: vi.fn(async () => ({ width, height: 100, pixelWidth: width, pixelHeight: 100, scale: 1 })),
+      capture: unexpected, windows: unexpected, cursor: unexpected, click: unexpected, move: unexpected, scroll: unexpected,
+      type: unexpected, press: unexpected, hotkey: unexpected, clipboardRead: unexpected, clipboardWrite: unexpected,
+      windowState: unexpected, pressElement: unexpected,
+    };
+    const log = pino({ level: 'silent' });
+    const desktop = kind === 'macos' ? new MacDesktop(log, driver, probe) : new WindowsDesktop(log, driver, probe);
+    const a11y = !enabled ? null : desktop instanceof MacDesktop ? new MacA11y('auto', log, desktop) : new WindowsA11y('auto', log, desktop);
+    const standalone = vi.spyOn(desktop, 'accessibilityAvailable');
+    await desktop.start();
+    const app = await buildServer({
+      config: { ...defaults('neb'), backend: kind, sharedAssets: ['desktop'], exec: false, a11y: enabled ? 'auto' : 'off', strictResponses: true },
+      desktop, a11y, token: TOKEN, version: 'test', ptyAvailable: false, log,
+    });
+    const caps = async () => {
+      const response = await app.inject({ url: '/api/v1/capabilities', headers: auth });
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    };
+    const off = { available: false };
+    const unavailable = { display: { connected: false }, features: { input: off, screenshot: off, a11y: off, clipboard: off } };
+    try {
+      expect(await caps()).toMatchObject(unavailable);
+      expect(driver.start).not.toHaveBeenCalled();
+      session.state = 'available';
+      expect(await caps()).toMatchObject({
+        display: { connected: true, width },
+        features: { input: { available: true }, screenshot: { available: true }, a11y: { available: enabled } },
+      });
+      expect(driver.screen).toHaveBeenCalledOnce();
+      expect(driver.permissions).toHaveBeenCalledTimes(kind === 'macos' ? 1 : 0);
+      session.state = 'locked';
+      expect(await caps()).toMatchObject(unavailable);
+      session.state = 'available';
+      width = 180;
+      driver.screen.mockRejectedValueOnce(new Error('Display unavailable'));
+      expect(await caps()).toMatchObject(unavailable);
+      expect((await caps()).display).toMatchObject({ connected: true, width });
+      session.session_generation = '2';
+      width = 240;
+      expect((await caps()).display).toMatchObject({ connected: true, width });
+      if (kind === 'windows') {
+        driver.screen.mockClear();
+        expect((await caps()).display.connected).toBe(true);
+        expect(driver.screen).not.toHaveBeenCalled();
+      } else {
+        driver.permissions.mockResolvedValue({ accessibility: false, screenRecording: false });
+        expect((await caps()).features).toMatchObject({ input: off, screenshot: off, a11y: off });
+      }
+      expect(standalone).not.toHaveBeenCalled();
+      expect(unexpected).not.toHaveBeenCalled();
+    } finally { await app.close(); await desktop.stop(); }
+  });
 });
 
 describe('native backend server boundary', () => {

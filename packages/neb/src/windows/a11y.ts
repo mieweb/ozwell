@@ -1,6 +1,6 @@
 import type { Logger } from 'pino';
 import type { WindowElement } from '@trycua/cua-driver';
-import type { AccessibilityBackend } from '../backend.js';
+import type { AccessibilityBackend, DesktopStatus } from '../backend.js';
 import type { A11yNode, TreeOptions, FindOptions } from '../a11y/atspi.js';
 import { ApiError, unsupported } from '../errors.js';
 import { WindowsDesktop, windowsWindowId } from './desktop.js';
@@ -28,10 +28,11 @@ export class WindowsA11y implements AccessibilityBackend {
   private latest = new Map<bigint, string>();
   constructor(private readonly mode: 'auto' | 'on' | 'off', private readonly log: Logger, private readonly desktop: WindowsDesktop) {}
 
-  async capability() {
+  async capability(status?: DesktopStatus) {
     if (this.mode === 'off') return { available: false, limitation: 'disabled by OZWELL_COMPUTER_A11Y=off' };
     try {
-      await this.desktop.accessibilityAvailable();
+      if (!status) await this.desktop.accessibilityAvailable();
+      else if (!status.display.connected) return { available: false, limitation: status.display.error ?? 'Windows desktop unavailable' };
       return { available: true, limitation: 'UI Automation tree and token-based press; app and integrity limits apply. No hidden traversal, generic set_value or focus, and no foreground fallback.' };
     } catch (error) { return { available: false, limitation: error instanceof Error ? error.message : String(error) }; }
   }

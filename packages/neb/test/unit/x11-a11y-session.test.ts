@@ -53,6 +53,35 @@ function fixture(guard?: () => Promise<void>, numeric = false) {
   return { a11y, bus: fakeBus(numeric) };
 }
 
+describe('AT-SPI traversal limits', () => {
+  it.each([
+    { roots: 3, children: 0, max: 1, count: 1, truncated: true },
+    { roots: 1, children: 5, max: 3, count: 3, truncated: true },
+    { roots: 2, children: 4, max: 5, count: 5, truncated: true },
+    { roots: 1, children: 2, max: 3, count: 3, truncated: false },
+  ])('bounds concurrent child and root lookups for %j', async ({ roots, children, max, count, truncated }) => {
+    const { a11y, bus } = fixture();
+    const send = bus.call.getMockImplementation()!;
+    bus.call.mockImplementation(async msg => {
+      const registry = msg.path === '/org/a11y/atspi/accessible/root';
+      const n = registry ? roots : /^\/app\d+$/.test(msg.path!) ? children : 0;
+      if (msg.member === 'GetChildren') {
+        const path = registry ? '/app' : msg.path + '/child';
+        return { body: [Array.from({ length: n }, (_, i) => [':1.42', path + i])] };
+      }
+      if (msg.member === 'GetAll') return { body: [{ Name: msg.path, ChildCount: n }] };
+      return send(msg);
+    });
+    const result = await a11y.tree({ max_nodes: max, max_depth: 1 });
+    expect(result.nodes).toHaveLength(count);
+    expect(result.truncated).toBe(truncated);
+    for (const member of ['GetState', 'GetInterfaces'])
+      expect(bus.call.mock.calls.filter(([msg]) => msg.member === member)).toHaveLength(count);
+    const ids = new Set(result.nodes.map(node => node.element_id));
+    for (const node of result.nodes) if (node.parent_id) expect(ids.has(node.parent_id)).toBe(true);
+  });
+});
+
 describe('AT-SPI action dispatch', () => {
   it.each([
     ['focus', 'GrabFocus'], ['set_value', 'SetTextContents'], ['set_value', 'Set'], ['press', 'DoAction'],

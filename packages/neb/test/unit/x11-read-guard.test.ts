@@ -84,14 +84,26 @@ async function fixture(service: 'neb' | 'computer') {
       local.mockClear();
       probe.mockClear();
     },
-    call: (path: 'direct' | 'routed', name: string) => path === 'direct'
-      ? client.callTool({ name, arguments: {} }) : runtime.call(name, {}, 'remote'),
+    call: (path: 'direct' | 'routed', name: string, args: Record<string, unknown> = {}) => path === 'direct'
+      ? client.callTool({ name, arguments: args }) : runtime.call(name, args, 'remote'),
     async close() {
       await Promise.all([app.close(), client.close(), server.close(), runtime.close?.()]);
       await desktop.stop();
     },
   };
 }
+
+it.each(['direct', 'routed'] as const)('rejects invalid accessibility limits before a %s MCP read', async path => {
+  const f = await fixture('neb');
+  try {
+    for (const [name, args] of [
+      ['get_ui_tree', { max_nodes: 0 }], ['get_ui_tree', { max_depth: -1 }], ['find_element', { max_results: -1 }],
+    ] as const) {
+      await expect(f.call(path, name, args)).resolves.toMatchObject({ isError: true });
+    }
+    expect(f.read).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
 
 function expectNoData(value: unknown) {
   const wire = JSON.stringify(value);

@@ -196,7 +196,7 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
   const a11y = () => { if (!ctx.a11y) throw new ApiError('feature_unsupported', 'accessibility disabled', { feature: 'a11y' }); return ctx.a11y; };
   mcp.registerTool('get_ui_tree', {
     description: 'Accessibility tree (flat, pre-order) for a window or the whole desktop. Includes nonempty accessible descriptions (useful for icon controls). Use element_id + snapshot_id with ui_action.',
-    inputSchema: { window: z.string().optional(), max_depth: z.number().int().optional(), max_nodes: z.number().int().max(5000).optional() },
+    inputSchema: { window: z.string().optional(), max_depth: z.number().int().min(0).optional(), max_nodes: z.number().int().min(1).max(5000).optional() },
   }, async (a) => wrap(async () => {
     const t = await a11y().tree({ window: a.window, max_depth: a.max_depth, max_nodes: a.max_nodes ?? 800 });
     return text({ ...t, nodes: t.nodes.map(({ description, app: _a, ...n }) => ({ ...n, ...(description ? { description } : {}) })) });
@@ -212,7 +212,7 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
       description_contains: z.string().optional().describe('Case-insensitive substring of the accessible description, useful for icon controls'),
       value_contains: z.string().optional().describe('Case-insensitive substring of the value'),
       states: z.array(z.string()).optional().describe('States that must all be present'),
-      window: z.string().optional(), max_results: z.number().int().max(200).optional(),
+      window: z.string().optional(), max_results: z.number().int().min(1).max(200).optional(),
     },
   }, async (a) => wrap(async () => text(await a11y().find(a))));
   mcp.registerTool('ui_action', {

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError, unsupported } from '../errors.js';
 import type { AppContext } from '../server.js';
+import type { DesktopStatus } from '../backend.js';
 import { hasAsset } from '../neb/assets.js';
 import { parsePrincipal } from '../presence/index.js';
 import type { ImageFormat } from '../image.js';
@@ -99,29 +100,42 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
     },
   }, async () => sessionInfo(ctx));
 
-  // Keep one read-only probe in flight even if its caller times out. Native
-  // helpers may outlive the deadline, and new polls must not pile up retries.
-  let healthRefresh: Promise<boolean> | undefined;
+  const unavailable = (reason: string): DesktopStatus => {
+    const off = { available: false, limitation: reason };
+    return {
+      display: { name: desktop.displayName, connected: false, error: reason }, extensions: [],
+      features: { screenshot: off, input: off, clipboard: off, windows: off, damage: off, clipboard_events: off, background_delivery: off, vnc: off },
+    };
+  };
+
+  // Health and capabilities share one bounded native probe. A timed-out helper
+  // can still be running, so keep the refusal until that probe settles.
+  let refreshing: Promise<DesktopStatus> | undefined;
+  function nativeStatus() {
+    if (desktop.kind === 'x11' || !desktop.sessionStatus) return;
+    if (!refreshing) {
+      let timer: NodeJS.Timeout;
+      const timeout = new Promise<DesktopStatus>(resolve => {
+        timer = setTimeout(() => resolve(unavailable('Desktop readiness check timed out')), 3000);
+        timer.unref();
+      });
+      const refresh = desktop.sessionStatus().then(
+        session => session.state === 'available' ? desktop.status() : unavailable(session.reason ?? `Desktop session is ${session.state}`),
+        () => unavailable('Desktop session is unavailable'),
+      ).finally(() => { clearTimeout(timer); refreshing = undefined; });
+      refreshing = Promise.race([refresh, timeout]);
+    }
+    return refreshing;
+  }
+
   // Polled by healthchecks every few seconds: never logged.
   app.get('/health', { schema: { hide: true }, logLevel: 'silent' }, async (_req, reply) => {
     if (!hasAsset(config, 'desktop')) return reply.code(204).send();
-    if (desktop.kind !== 'x11' && desktop.sessionStatus) {
-      if (!healthRefresh) {
-        let timer: NodeJS.Timeout;
-        const timeout = new Promise<boolean>(resolve => {
-          timer = setTimeout(() => resolve(false), 3000);
-          timer.unref();
-        });
-        const refresh = desktop.sessionStatus().then(session => session.state === 'available', () => false)
-          .finally(() => { clearTimeout(timer); healthRefresh = undefined; });
-        healthRefresh = Promise.race([refresh, timeout]);
-      }
-      if (!await healthRefresh)
-        return reply.code(503).send(new ApiError('target_unavailable', 'Desktop session is unavailable').toBody());
-    }
-    const status = desktop.status();
+    const native = await nativeStatus();
+    const status = native ?? desktop.status();
     if (status.display.connected) return reply.code(204).send();
-    return reply.code(503).send(new ApiError('target_unavailable', status.display.error || 'Desktop not connected').toBody());
+    const message = native ? 'Desktop session is unavailable' : status.display.error || 'Desktop not connected';
+    return reply.code(503).send(new ApiError('target_unavailable', message).toBody());
   });
 
   app.get('/api/v1/capabilities', {
@@ -133,13 +147,10 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
   }, async () => {
     const feat = (ok: boolean, limitation: string) => (ok ? { available: true } : { available: false, limitation });
     const shared = hasAsset(config, 'desktop');
-    // Native accessibility probes can refresh permissions and reconnect the driver.
-    const a11y = shared && ctx.a11y ? await ctx.a11y.capability() : feat(false, 'accessibility is not shared or disabled');
-    const status = desktop.status();
-    if (!shared) {
-      status.display = { name: desktop.displayName, connected: false, error: 'The owner has not shared a desktop' };
-      for (const name of Object.keys(status.features) as Array<keyof typeof status.features>) status.features[name] = { available: false, limitation: 'The owner has not shared a desktop' };
-    }
+    const native = shared ? await nativeStatus() : unavailable('The owner has not shared a desktop');
+    const a11y = native && !native.display.connected ? feat(false, native.display.error ?? 'Desktop unavailable')
+      : ctx.a11y ? await ctx.a11y.capability(native) : feat(false, 'accessibility is not shared or disabled');
+    const status = native ?? desktop.status();
     return {
       version: ctx.version,
       backend: desktop.kind,

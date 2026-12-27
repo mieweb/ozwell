@@ -294,25 +294,33 @@ export class A11y {
     opts: { window?: string; maxNodes: number; maxDepth: number; hidden?: boolean },
     want: (l: Awaited<ReturnType<A11y['light']>>) => boolean,
   ) {
+    if (!Number.isInteger(opts.maxNodes) || opts.maxNodes < 1 || !Number.isInteger(opts.maxDepth) || opts.maxDepth < 0)
+      throw new ApiError('invalid_request', 'max_nodes must be a positive integer and max_depth a nonnegative integer');
     const bus = await this.connect();
     type Visited = { ref: Ref; l: Awaited<ReturnType<A11y['light']>>; depth: number; app: string; parent: Visited | null };
-    let visited = 0;
+    let remaining = opts.maxNodes;
     let truncated = false;
+    // Reserve a whole batch before starting parallel reads. Hidden or vanished
+    // objects still consume a probe, so a wide tree cannot bypass the budget.
+    const reserve = <T>(items: T[]) => {
+      const count = Math.min(items.length, remaining);
+      remaining -= count;
+      if (count < items.length) truncated = true;
+      return items.slice(0, count);
+    };
     const visit = async (ref: Ref, parent: Visited | null, depth: number, app: string): Promise<Visited[]> => {
-      if (visited >= opts.maxNodes) { truncated = true; return []; }
       let l;
       try { l = await this.light(bus, ref); } catch { return []; }
       if (!opts.hidden && parent !== null && depth > 1 && !(l.states.includes('showing') || l.states.includes('visible'))) return [];
-      visited++;
       const me: Visited = { ref, l, depth, app: app || l.name, parent };
-      if (depth >= opts.maxDepth) { if (l.childCount) truncated = true; return [me]; }
+      if (!remaining || depth >= opts.maxDepth) { if (l.childCount) truncated = true; return [me]; }
       if (l.childCount > 2000) { truncated = true; return [me]; }
       const kids = await this.children(bus, ref).catch(() => [] as Ref[]);
-      const sub = await Promise.all(kids.map((k) => visit(k, me, depth + 1, me.app)));
+      const sub = await Promise.all(reserve(kids).map((k) => visit(k, me, depth + 1, me.app)));
       return [me, ...sub.flat()];
     };
     const roots = await this.roots(bus, opts.window);
-    const all = (await Promise.all(roots.map((r) => visit(r.ref, null, 0, r.app)))).flat();
+    const all = (await Promise.all(reserve(roots).map((r) => visit(r.ref, null, 0, r.app)))).flat();
 
     const snap: Snapshot = { id: `s${++this.snapSeq}`, refs: new Map(), created: Date.now() };
     const ids = new Map<Visited, string>();
