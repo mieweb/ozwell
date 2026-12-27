@@ -278,11 +278,15 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
   };
   const observed = (c: Computer, ready: boolean) => { ops?.observe(c, ready); return text({ ...summary(c), ready }); };
 
-  /** A computer the requester owns, or a not-found error (others' computers are invisible). */
-  const mine = async (id: unknown): Promise<Computer> => {
+  const instanceId = (id: unknown) => {
     if (typeof id !== 'string' || !id) throw new InstanceError('invalid_request', 'instance_id is required');
+    return id;
+  };
+  /** A computer the requester owns, or a not-found error (others' computers are invisible). */
+  const mine = async (value: unknown): Promise<Computer> => {
+    const id = instanceId(value);
     const c = await timed('get', () => provider.get(id));
-    deps.cache?.set(c, id); // every fresh lookup refreshes (or drops) the cached entry
+    deps.cache?.set(c?.id === id ? c : null, id); // never cache a different allocation under this ID
     return requireOwned(c, id, user.id);
   };
 
@@ -327,9 +331,9 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
   };
 
   /** For desktop tools: a cached running computer, else a fresh lookup. */
-  const target = async (id: unknown): Promise<{ c: Computer; hit: boolean }> => {
-    const cached = typeof id === 'string' ? deps.cache?.get(id) : undefined;
-    if (cached && cached.owner === user.id) return { c: cached, hit: true };
+  const target = async (id: string): Promise<{ c: Computer; hit: boolean }> => {
+    const cached = deps.cache?.get(id);
+    if (cached && cached.id === id && cached.owner === user.id) return { c: cached, hit: true };
     return { c: await mine(id), hit: false };
   };
   const cacheResult = (result: 'hit' | 'miss' | 'revalidated') => {
@@ -443,20 +447,24 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
         }
         default: {
           if (!proxiedNames.has(name)) return fail('invalid_request', `unknown tool ${name}`);
-          let { c, hit } = await target(args.instance_id);
+          const id = instanceId(args.instance_id);
+          const { c, hit } = await target(id);
           cacheResult(hit ? 'hit' : 'miss');
           const { instance_id: _drop, ...rest } = args;
-          const managed = deps.devices?.store.managed(c.owner, c.id);
-          if (managed && deps.devices) {
-            if (!managed.device_id) return fail('target_unavailable', 'Waiting for the provisioned desktop to enroll.');
-            const { lease_id, fence, ...toolArgs } = rest;
-            return callDeviceTool(deps.devices, user, 'device_call', {
-              device_id: managed.device_id, name, arguments: toolArgs, lease_id, fence,
-            });
-          }
           // The computer shows this as the agent's name, so never the user's.
           const agent = user.agentName ?? 'agent';
           const call = (c: Computer) => {
+            // An ID can be reallocated to a managed device during a failed
+            // direct call. Resolve the route on every attempt, including retries.
+            requireOwned(c, id, user.id);
+            const managed = deps.devices?.store.managed(user.id, id);
+            if (managed && deps.devices) {
+              if (!managed.device_id) return fail('target_unavailable', 'Waiting for the provisioned desktop to enroll.');
+              const { lease_id, fence, ...toolArgs } = rest;
+              return callDeviceTool(deps.devices, user, 'device_call', {
+                device_id: managed.device_id, name, arguments: toolArgs, lease_id, fence,
+              });
+            }
             if (c.stopped) return stoppedError(c);
             if (!c.internalUrl || !c.token) return fail('target_unavailable', `computer ${c.id} is ${c.status} and not reachable`);
             const url = c.internalUrl, token = c.token;
@@ -474,18 +482,16 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
             return await call(c);
           } catch (e) {
             if (!notDelivered(e)) throw e;
-            deps.cache?.delete(c.id);
+            deps.cache?.delete(id);
             if (hit) {
               // The cached entry may be stale: look it up again and retry once.
               cacheResult('revalidated');
-              c = await mine(c.id);
-              hit = false;
-              return await call(c);
+              return await call(await mine(id));
             }
             if (!(e instanceof InstanceError && e.unreachable)) throw e;
             // Best effort: a failed lookup keeps the original error.
-            const now = await provider.get(c.id).catch(() => null);
-            if (now?.stopped) return stoppedError(now);
+            const now = await provider.get(id).catch(() => null);
+            if (now?.stopped && now.id === id && now.owner === user.id) return stoppedError(now);
             throw e;
           }
         }

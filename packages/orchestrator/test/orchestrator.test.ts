@@ -531,6 +531,37 @@ describe('computer cache (desktop tools)', () => {
     });
   });
 
+  it('does not cache a wrong-ID provider result under the requested ID', async () => {
+    const t = countingProvider();
+    t.all.set('requested', running('other', instance.url));
+    const before = instance.calls.length;
+    await withServer(t.p, async () => {
+      for (let i = 0; i < 2; i++) {
+        const result = await tool('hal', 'click', { instance_id: 'requested', x: 1, y: 1 });
+        expect(result.data.error.reason).toBe('target_unavailable');
+      }
+      expect(t.gets()).toBe(2);
+      expect(instance.calls).toHaveLength(before);
+    });
+  });
+
+  it.each([{ owner: 'ivy', id: 'original' }, { owner: 'hal', id: 'other' }])(
+    'keeps the original failure when the status lookup returns a different allocation %o', async replacement => {
+      const t = countingProvider();
+      const down = await unavailable(() => {
+        t.all.set('original', { ...running('original', instance.url), ...replacement, stopped: true, status: 'private-status' });
+      });
+      try {
+        t.all.set('original', running('original', down.url));
+        await withServer(t.p, async () => {
+          const result = await tool('hal', 'click', { instance_id: 'original', x: 1, y: 1 });
+          expect(t.gets()).toBe(2);
+          expect(result.data.error.reason).toBe('target_unavailable');
+          expect(result.data.error.message).not.toContain('private-status');
+        });
+      } finally { await down.app.close(); }
+    });
+
   it('revalidates when the cached address refuses (moved), and reports a stopped computer', async () => {
     const t = countingProvider();
     const first = await fakeInstance('inst-token');
