@@ -215,6 +215,26 @@ function finishToolSpan(span: Span, result: any): { outcome: 'ok' | 'error'; rea
   return reason ? { outcome: 'error', reason } : { outcome: 'ok' };
 }
 
+// Both HTTP modes build a fresh MCP server per request. Coordinate on the
+// shared provider so each owner sees prior creates before checking quota.
+const createQueues = new WeakMap<Provider, Map<string, Promise<void>>>();
+
+async function admitCreate<T>({ provider, maxInstances }: OrchestratorDeps, owner: string, work: () => Promise<T>): Promise<T> {
+  if (maxInstances === undefined) return work();
+  let queues = createQueues.get(provider);
+  if (!queues) {
+    queues = new Map();
+    createQueues.set(provider, queues);
+  }
+  const result = (queues.get(owner) ?? Promise.resolve()).then(work);
+  // Only the originating caller receives a failure. The next caller rechecks
+  // the provider after either outcome, including a partial provisioning failure.
+  const done = result.then(() => {}, () => {});
+  queues.set(owner, done);
+  try { return await result; }
+  finally { if (queues.get(owner) === done) queues.delete(owner); }
+}
+
 export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server {
   const { provider, client } = deps;
   const proxied = proxiedTools(deps.catalog);
@@ -337,15 +357,20 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
         case 'list_computers':
           return text({ computers: (await timed('list', () => provider.list(user.id))).map(summary) });
         case 'create_computer': {
-          const over = await overQuota();
-          if (over) return over;
-          const display = typeof args.display_name === 'string' ? args.display_name.slice(0, 64) : undefined;
-          const options = { owner: user, displayName: display };
-          const created = await operation('create', undefined, () => deps.devices && deps.enrollmentOrigin
-            ? createManagedComputer(provider, options, deps.devices.store, deps.enrollmentOrigin())
-            : provider.create(options));
-          // Still starting even if the platform briefly reports it stopped.
-          const { c, ready } = await waitForMine(created, true);
+          const admission = await admitCreate(deps, user.id, async () => {
+            const over = await overQuota();
+            if (over) return { over };
+            const display = typeof args.display_name === 'string' ? args.display_name.slice(0, 64) : undefined;
+            const options = { owner: user, displayName: display };
+            const created = await operation('create', undefined, () => deps.devices && deps.enrollmentOrigin
+              ? createManagedComputer(provider, options, deps.devices.store, deps.enrollmentOrigin())
+              : provider.create(options));
+            return { created };
+          });
+          if (admission.over) return admission.over;
+          // The allocation now counts in provider.list. Readiness polling does
+          // not need to block any queued quota checks for this owner.
+          const { c, ready } = await waitForMine(admission.created, true);
           return observed(c, ready);
         }
         case 'get_computer': {
