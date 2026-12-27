@@ -40,8 +40,11 @@ npx ozwell neb 'https://orchestrator.example.com/pair/<one-time-key>'
 
 On subsequent starts, run `npx ozwell neb --orchestrator 'https://orchestrator.example.com'` with a compatible CLI. Neb reconnects using the identity saved for your OS user.
 
-For local-only use, run `npx ozwell neb --local-only`. To change the saved sharing selection,
-run `npx ozwell neb configure`. These commands also work in PowerShell.
+For local-only use, run `npx ozwell neb --local-only`. Neb skips the outbound channel
+and still locks the same state file and checks for unfinished desktop work.
+If a previous operation has an unknown outcome, [reconcile it locally](orchestrator.md#revoke-disconnect-and-reconcile-uncertain-work)
+before using the desktop again. To change the saved sharing selection, run
+`npx ozwell neb configure`. These commands also work in PowerShell.
 See the platform sections below for desktop permissions and prerequisites.
 
 ## Setup and owner policy

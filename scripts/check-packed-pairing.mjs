@@ -58,12 +58,30 @@ async function stop({ child, finished }) {
   await finished;
 }
 
+function checkParserDiagnostics(runtime) {
+  const commands = [
+    [runtime],
+    [resolve('node_modules/ozwell/bin/ozwell.mjs'), 'neb'],
+    [resolve('node_modules/ozwell/bin/neb.mjs')],
+  ];
+  let diagnostic;
+  for (const command of commands) {
+    const result = spawnSync(process.execPath, [...command, '--unknown'], { env: cleanEnv, encoding: 'utf8', timeout: 15000 });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /unknown flag: --unknown[\s\S]*Usage: neb/);
+    diagnostic ??= result.stderr;
+    assert.equal(result.stderr, diagnostic);
+  }
+}
+
 try {
   const nebDir = join(install, 'node_modules/@mieweb/neb');
   const manifest = JSON.parse(await readFile(join(nebDir, 'package.json'), 'utf8'));
   for (const file of [...Object.values(manifest.bin), ...Object.values(manifest.exports), 'dist/web/static/native.js', 'dist/web/static/native.css']) {
     if (!file.includes('*')) await access(join(nebDir, file));
   }
+  checkParserDiagnostics(join(nebDir, manifest.exports['./cli']));
   const orchPort = Number(process.env.PACKED_TEST_PORT) || await port();
   const provider = process.env.PACKED_X11_PROVIDER_URI;
   if (provider) assert(provider.startsWith('docker:///') && new URL(provider).searchParams.has('image'), 'Use a local Docker test image for VM acceptance');

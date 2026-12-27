@@ -17,6 +17,14 @@ function fixture(window = screenshotWindow(42, { id: '0x2a', epoch: 3, pid: 100,
 }
 
 describe('window screenshot coordinates', () => {
+  it('rounds pixels by default and preserves fractional logical points', async () => {
+    const { ctx } = fixture();
+    const point = { x: 1.5, y: 1.25, space: 'window' as const, window: 42 };
+    const windowBounds = async () => bounds;
+    await expect(resolvePoint(point, { ...ctx, windowBounds })).resolves.toEqual({ x: 12, y: 6 });
+    await expect(resolvePoint(point, { ...ctx, windowBounds, coordinateUnit: 'point' })).resolves.toEqual({ x: 11.5, y: 6.25 });
+  });
+
   it('requires the observed identity and bounds, even when the handle is still valid', async () => {
     const { window, point, ctx } = fixture();
     const windowInfo = vi.fn(async () => ({ ...window }));

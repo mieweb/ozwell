@@ -366,7 +366,7 @@ export class MacDesktop implements DesktopBackend {
     if (request.x === undefined || request.y === undefined || !Number.isFinite(request.x) || !Number.isFinite(request.y))
       throw new ApiError('invalid_request', 'provide finite x and y coordinates');
     return resolvePoint({ ...request, x: request.x, y: request.y, window: request.window !== undefined ? macWindowId(request.window) : undefined }, {
-      root: this.geometry, geometryEpoch: this.geometryEpoch, registry: this.registry,
+      root: this.geometry, geometryEpoch: this.geometryEpoch, registry: this.registry, coordinateUnit: 'point',
       windowBounds: (wid) => this.windows.bounds(wid),
       windowInfo: (wid) => this.windows.info(wid),
     });

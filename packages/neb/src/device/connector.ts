@@ -1,5 +1,5 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, hash, sign } from 'node:crypto';
-import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -19,7 +19,7 @@ export interface ConnectorRuntime {
 }
 
 interface Options {
-  url: string;
+  url?: string;
   stateFile: string;
   enrollmentTokenFile?: string;
   promptEnrollmentKey?: (origin: string) => Promise<string>;
@@ -27,7 +27,7 @@ interface Options {
   runtime: ConnectorRuntime;
 }
 
-/** One outbound connector per daemon/user identity. No local API token leaves the host. */
+/** Own the daemon's fencing ledger, with an optional outbound Orchestrator channel. */
 export class DeviceConnector {
   private identity!: Identity;
   private socket?: WebSocket;
@@ -37,6 +37,7 @@ export class DeviceConnector {
   private heartbeat?: NodeJS.Timeout;
   private lockOwned = false;
   private brokerStarted = false;
+  private starting?: Promise<void>;
   private stopping?: Promise<void>;
   private retryAttempt = 0;
   private broker: DeviceBroker;
@@ -45,22 +46,34 @@ export class DeviceConnector {
   }
 
   async start(pairingKey?: string) {
-    const base = new URL(this.options.url);
-    if (base.username || base.password || base.search || base.hash || base.pathname !== '/') throw new Error('Orchestrator URL must be an origin without credentials, path or query');
-    if (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)))
+    if (this.starting || this.stopped) throw new Error('Device connector already started or stopped');
+    this.starting = this.startOnce(pairingKey);
+    try { await this.starting; } catch (error) { await this.stop(); throw error; }
+  }
+
+  private async startOnce(pairingKey?: string) {
+    const base = this.options.url ? new URL(this.options.url) : undefined;
+    if (base && (base.username || base.password || base.search || base.hash || base.pathname !== '/')) throw new Error('Orchestrator URL must be an origin without credentials, path or query');
+    if (base && base.protocol !== 'https:' && !(base.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)))
       throw new Error('Device connections require HTTPS, except for loopback local testing');
     await mkdir(dirname(this.options.stateFile), { recursive: true, mode: 0o700 });
     const lock = `${this.options.stateFile}.lock`;
     try {
       const handle = await open(lock, 'wx', 0o600);
-      await handle.writeFile(String(process.pid)); await handle.close(); this.lockOwned = true;
+      this.lockOwned = true;
+      try { await handle.writeFile(String(process.pid)); } finally { await handle.close(); }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       // Reclaiming by PID/unlink races another process acquiring the same path.
       // Operator recovery after a crash is explicit until an OS-backed lock is used.
       throw new Error(`Connector identity is locked (${lock}). Stop its daemon before removing a stale lock; use a separate state file for another session.`);
     }
-    try {
+    // Local HTTP/MCP and the outbound channel share the same fencing state.
+    // Restore it under the identity lock before pairing or admitting either transport.
+    if (this.stopped) return;
+    await this.broker.start();
+    this.brokerStarted = true;
+    if (base && !this.stopped) {
       try { this.identity = JSON.parse(await readFile(this.options.stateFile, 'utf8')); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -75,10 +88,11 @@ export class DeviceConnector {
       const linkDigest = pairingKey && hash('sha256', pairingKey);
       if (this.identity.device_id && linkDigest && this.identity.pairing_key_digest !== linkDigest)
         throw new Error(`This Neb identity is already paired. Reconnect with npx ozwell neb --orchestrator ${base.origin} or choose a separate --connector-state-file for another identity.`);
-      if (!this.identity.device_id) {
+      if (!this.identity.device_id && !this.stopped) {
         const token = pairingKey ?? (this.options.enrollmentTokenFile
           ? (await readFile(this.options.enrollmentTokenFile, 'utf8')).trim()
           : await this.options.promptEnrollmentKey?.(base.origin));
+        if (this.stopped) return;
         if (!token) throw new Error('First connection requires a one-time key. Supply a non-empty --enrollment-token-file for unattended pairing.');
         const response = await fetch(new URL('/device/v1/enroll', base), {
           method: 'POST', headers: { 'content-type': 'application/json' },
@@ -97,10 +111,8 @@ export class DeviceConnector {
         this.identity.pairing_key_digest = hash('sha256', token);
         await this.save();
       }
-      await this.broker.start();
-      this.brokerStarted = true;
       this.connect();
-    } catch (error) { await this.stop(); throw error; }
+    }
   }
 
   private async save() {
@@ -216,9 +228,17 @@ export class DeviceConnector {
     this.stopped = true; this.ready = false;
     clearTimeout(this.retry); clearInterval(this.heartbeat);
     this.socket?.close();
-    if (this.brokerStarted) await this.broker.disconnect();
-    await this.options.runtime.close?.();
-    if (this.lockOwned) { await unlink(`${this.options.stateFile}.lock`).catch(() => undefined); this.lockOwned = false; }
+    // Never release the lock while a pairing request can still save its identity.
+    await this.starting?.catch(() => undefined);
+    if (!this.lockOwned) return;
+    await Promise.all([this.brokerStarted && this.broker.stop(), this.options.runtime.close?.()]);
+    this.releaseLock();
+  }
+
+  private releaseLock() {
+    if (!this.lockOwned) return;
+    this.lockOwned = false;
+    try { unlinkSync(`${this.options.stateFile}.lock`); } catch { /* Leave a failed lock cleanup for explicit local recovery. */ }
   }
 
   /** EMP: no close handshake and no reconnect. In-flight ledger entries survive exit. */
@@ -226,9 +246,6 @@ export class DeviceConnector {
     this.stopped = true; this.ready = false;
     clearTimeout(this.retry); clearInterval(this.heartbeat);
     this.socket?.terminate();
-    if (this.lockOwned) {
-      try { unlinkSync(`${this.options.stateFile}.lock`); } catch { /* Preserve a failed lock cleanup for explicit local recovery. */ }
-      this.lockOwned = false;
-    }
+    this.releaseLock();
   }
 }

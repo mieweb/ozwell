@@ -70,7 +70,7 @@ export class A11y {
   private snapSeq = 0;
   private lastError: string | null = null;
 
-  constructor(private mode: 'auto' | 'on' | 'off', private log: Logger, private desktop?: Desktop) {}
+  constructor(private mode: 'auto' | 'on' | 'off', private log: Logger, private desktop?: Desktop, private readonly checkSession?: () => Promise<void>) {}
 
   setDesktop(d: Desktop) { this.desktop = d; }
 
@@ -105,20 +105,36 @@ export class A11y {
     if (this.mode === 'off') throw unsupported('a11y', 'accessibility is disabled (OZWELL_COMPUTER_A11Y=off)');
     if (this.bus) return this.bus;
     if (!this.connecting) {
-      this.connecting = (async () => {
-        const addr = await this.busAddress();
+      const attempt: Promise<MessageBus> = this.busAddress().then(async addr => {
         if (!addr) throw unsupported('a11y', 'no AT-SPI bus found (AT_SPI_BUS root property or org.a11y.Bus); start at-spi2-core in the desktop session');
+        if (this.connecting !== attempt) throw new Error('accessibility connection closed');
         const bus = sessionBus({ busAddress: addr });
-        bus.on('error', (e: Error) => { this.log.debug({ err: e.message }, 'a11y bus error'); this.bus = null; });
-        await this.call(bus, 'org.a11y.atspi.Registry', '/org/a11y/atspi/accessible/root', 'org.a11y.atspi.Accessible', 'GetRoleName');
+        let failure: Error | undefined;
+        bus.on('error', (error: Error) => {
+          failure = error;
+          // A delayed error from a retired bus must not evict its replacement.
+          if (this.bus !== bus) return;
+          this.log.debug({ err: error.message }, 'a11y bus error');
+          this.disconnect(bus);
+        });
+        try {
+          await this.call(bus, 'org.a11y.atspi.Registry', '/org/a11y/atspi/accessible/root', 'org.a11y.atspi.Accessible', 'GetRoleName');
+          if (failure) throw failure;
+          if (this.connecting !== attempt) throw new Error('accessibility connection closed');
+        } catch (error) {
+          this.disconnect(bus);
+          throw error;
+        }
         this.bus = bus;
         this.lastError = null;
         return bus;
-      })().catch((e) => {
-        this.lastError = e.message;
-        this.connecting = null;
+      }).catch((e) => {
+        if (this.connecting === attempt) this.lastError = e.message;
         throw e instanceof ApiError ? e : unsupported('a11y', `cannot connect to the AT-SPI bus: ${e.message}`);
+      }).finally(() => {
+        if (this.connecting === attempt) this.connecting = null;
       });
+      this.connecting = attempt;
     }
     return this.connecting;
   }
@@ -139,11 +155,16 @@ export class A11y {
   private waiting: Array<() => void> = [];
   private static readonly MAX_INFLIGHT = 24;
 
-  private async call(bus: MessageBus, dest: string, path: string, iface: string, member: string, signature?: string, body?: unknown[]): Promise<any[]> {
+  private async call(bus: MessageBus, dest: string, path: string, iface: string, member: string, signature?: string, body?: unknown[], kind: 'read' | 'write' = 'read'): Promise<any[]> {
     if (this.inflight >= A11y.MAX_INFLIGHT) await new Promise<void>((r) => this.waiting.push(r));
-    this.inflight++;
+    else this.inflight++;
     try {
       const msg = new Message({ destination: dest, path, interface: iface, member, ...(signature ? { signature, body } : {}) });
+      if (kind === 'write') {
+        // Reads and the slot queue may have outlived an unlocked session.
+        if (this.checkSession) await this.checkSession();
+        if (this.bus !== bus) throw new ApiError('stale_snapshot', 'the AT-SPI bus changed; fetch the tree again');
+      }
       let timer: NodeJS.Timeout | undefined;
       const reply = await Promise.race([
         bus.call(msg),
@@ -151,8 +172,10 @@ export class A11y {
       ]).finally(() => clearTimeout(timer));
       return reply?.body ?? [];
     } finally {
-      this.inflight--;
-      this.waiting.shift()?.();
+      // Hand the slot directly to the next waiter so a new caller cannot take it first.
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.inflight--;
     }
   }
 
@@ -303,6 +326,7 @@ export class A11y {
         description: v.l.description, bounds: d.bounds, states: v.l.states, actions: d.actions, app: v.app,
       };
     }));
+    if (this.bus !== bus) throw new ApiError('target_unavailable', 'the AT-SPI bus disconnected during observation');
     this.snapshots.push(snap);
     while (this.snapshots.length > 8) this.snapshots.shift();
     return { snapshot_id: snap.id, truncated, nodes };
@@ -359,21 +383,23 @@ export class A11y {
     let d;
     try { d = await this.describe(bus, ref); } catch { throw new ApiError('stale_snapshot', 'the element no longer exists'); }
     if (d.states.includes('defunct')) throw new ApiError('stale_snapshot', 'the element no longer exists');
+    const mutate = (iface: string, member: string, signature?: string, body?: unknown[]) =>
+      this.call(bus, ref[0], ref[1], iface, member, signature, body, 'write');
     switch (action) {
       case 'focus': {
-        const [ok] = await this.call(bus, ref[0], ref[1], 'org.a11y.atspi.Component', 'GrabFocus');
+        const [ok] = await mutate('org.a11y.atspi.Component', 'GrabFocus');
         return { ok: !!ok };
       }
       case 'set_value': {
         if (value === undefined) throw new ApiError('invalid_request', 'set_value requires value');
         if (d.ifs.has('org.a11y.atspi.EditableText')) {
-          const [ok] = await this.call(bus, ref[0], ref[1], 'org.a11y.atspi.EditableText', 'SetTextContents', 's', [value]);
+          const [ok] = await mutate('org.a11y.atspi.EditableText', 'SetTextContents', 's', [value]);
           return { ok: !!ok };
         }
         if (d.ifs.has('org.a11y.atspi.Value')) {
           const n = Number(value);
           if (!Number.isFinite(n)) throw new ApiError('invalid_request', 'value must be numeric for this element');
-          await this.call(bus, ref[0], ref[1], 'org.freedesktop.DBus.Properties', 'Set', 'ssv', ['org.a11y.atspi.Value', 'CurrentValue', new Variant('d', n)]);
+          await mutate('org.freedesktop.DBus.Properties', 'Set', 'ssv', ['org.a11y.atspi.Value', 'CurrentValue', new Variant('d', n)]);
           return { ok: true };
         }
         throw unsupported('a11y', 'element does not support set_value');
@@ -384,14 +410,22 @@ export class A11y {
         let idx = lower.indexOf(action.toLowerCase());
         if (idx < 0 && action === 'press') idx = lower.findIndex((a) => ['click', 'press', 'activate', 'toggle', 'jump'].includes(a));
         if (idx < 0) throw unsupported('a11y', `element does not support action "${action}" (available: ${d.actions.join(', ') || 'none'})`);
-        const [ok] = await this.call(bus, ref[0], ref[1], 'org.a11y.atspi.Action', 'DoAction', 'i', [idx]);
+        const [ok] = await mutate('org.a11y.atspi.Action', 'DoAction', 'i', [idx]);
         return { ok: !!ok, action: names[idx] };
       }
     }
   }
 
+  private disconnect(bus: MessageBus) {
+    if (this.bus === bus) {
+      this.bus = null;
+      this.snapshots = [];
+    }
+    try { bus.disconnect(); } catch { /* ignore */ }
+  }
+
   async close() {
-    try { this.bus?.disconnect(); } catch { /* ignore */ }
-    this.bus = null;
+    this.connecting = null;
+    if (this.bus) this.disconnect(this.bus);
   }
 }

@@ -77,6 +77,10 @@ describe('macOS logical display and screenshot coordinates', () => {
     expect(screenshot.entry.scale).toBe(0.5);
     await desktop.pointerAction({ action: 'click', x: 100, y: 50, screenshot_id: screenshot.entry.id });
     expect(client.click).toHaveBeenCalledWith(50, 25, 'left', 1);
+    await desktop.pointerAction({ action: 'click', x: 1, y: 1, screenshot_id: screenshot.entry.id });
+    expect(client.click).toHaveBeenLastCalledWith(0.5, 0.5, 'left', 1);
+    await desktop.pointerAction({ action: 'click', x: 199, y: 99, screenshot_id: screenshot.entry.id });
+    expect(client.click).toHaveBeenLastCalledWith(99.5, 49.5, 'left', 1);
     expect((await desktop.displays())[0].scale).toBe(2);
   });
 

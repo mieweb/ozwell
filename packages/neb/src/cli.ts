@@ -193,9 +193,10 @@ async function main() {
     desktop = native;
     a11y = config.a11y === 'off' ? null : new WindowsA11y(config.a11y, log, native);
   } else {
-    const x11 = new Desktop(config.display, log, () => requireDesktop({ desktop, config }));
+    const checkSession = () => requireDesktop({ desktop, config });
+    const x11 = new Desktop(config.display, log, checkSession);
     desktop = x11;
-    a11y = config.a11y === 'off' ? null : new A11y(config.a11y, log, x11);
+    a11y = config.a11y === 'off' ? null : new A11y(config.a11y, log, x11, checkSession);
   }
   const pty = hasAsset(config, 'shell') && await ptyAvailable();
   const ctx: import('./server.js').AppContext = { config, desktop, token, version: VERSION, a11y, ptyAvailable: pty, log, emergency };
@@ -218,18 +219,19 @@ async function main() {
   }
 
   await desktop.start();
-
-
-
-
   const { DeviceConnector } = await import('./device/connector.js');
-  connector = config.orchestratorUrl ? new DeviceConnector({
+  connector = new DeviceConnector({
     url: config.orchestratorUrl, enrollmentTokenFile: config.enrollmentTokenFile,
     promptEnrollmentKey: service === 'neb' ? promptEnrollmentKey : undefined,
     stateFile, name: config.deviceName, runtime,
-  }) : null;
-  if (connector) await connector.start(args.pairing?.key);
-  await app.listen({ port: config.port, host: config.host });
+  });
+  try {
+    await connector.start(args.pairing?.key);
+    await app.listen({ port: config.port, host: config.host });
+  } catch (error) {
+    await connector.stop();
+    throw error;
+  }
 
   const addr = app.server.address();
   const port = typeof addr === 'object' && addr ? addr.port : config.port;
@@ -259,10 +261,7 @@ async function main() {
     log.info({ sig }, service === 'neb' ? 'Dream is gone from me — Nebuchadnezzar standing down.' : 'shutting down');
     const t = setTimeout(() => process.exit(1), 5000);
     t.unref();
-    await connector?.stop();
-    await app?.close().catch(() => undefined);
-
-
+    await Promise.all([app?.close().catch(() => undefined), connector?.stop()]);
     await desktop.stop();
     await a11y?.close();
     process.exit(0);

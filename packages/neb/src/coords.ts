@@ -60,6 +60,7 @@ export interface ResolveContext {
   root: { width: number; height: number };
   geometryEpoch: number;
   registry: ScreenshotRegistry;
+  coordinateUnit?: 'pixel' | 'point';
   windowBounds?: (wid: number) => Promise<Bounds>;
   windowInfo?: (wid: number) => Promise<WindowObservation>;
 }
@@ -74,7 +75,7 @@ export interface PointInput {
 
 const sameBounds = (a: Bounds, b: Bounds) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
-/** Resolve a point in any coordinate space to integer root coordinates. */
+/** Resolve to root coordinates, keeping fractional logical points on scaled displays. */
 export async function resolvePoint(p: PointInput, ctx: ResolveContext): Promise<{ x: number; y: number }> {
   const space = p.space ?? (p.screenshot_id ? 'screenshot' : 'screen');
   let x: number, y: number;
@@ -113,7 +114,9 @@ export async function resolvePoint(p: PointInput, ctx: ResolveContext): Promise<
     default:
       throw new ApiError('invalid_request', `unknown coordinate space: ${space as string}`);
   }
-  x = Math.round(x); y = Math.round(y);
+  if (ctx.coordinateUnit !== 'point') {
+    x = Math.round(x); y = Math.round(y);
+  }
   if (x < 0 || y < 0 || x >= ctx.root.width || y >= ctx.root.height)
     throw new ApiError('invalid_request', `point (${x},${y}) is outside the screen ${ctx.root.width}x${ctx.root.height}`);
   return { x, y };

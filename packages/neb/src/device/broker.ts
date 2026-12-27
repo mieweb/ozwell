@@ -13,12 +13,15 @@ export class DeviceBroker {
   private fence = 0;
   private lease: DesktopLease | null = null;
   private localOperations = 0;
+  private localIdle?: () => void;
   private pending = new Set<string>();
   private uncertain = false;
   private writes: Promise<unknown> = Promise.resolve();
   private receipts = new Map<string, Receipt>();
   private receiptBytes = 0;
   private overflowed = false;
+  private started = false;
+  private desktopOperations = new Set<Promise<unknown>>();
 
   constructor(
     private path: string,
@@ -31,6 +34,7 @@ export class DeviceBroker {
   ) {}
 
   private requireSharedDesktop() {
+    if (!this.started) throw new ApiError('permission_denied', 'Desktop coordination is unavailable');
     if (!this.toolAllowed('screenshot')) throw new ApiError('permission_denied', 'Desktop access is not shared by the device owner');
   }
 
@@ -46,6 +50,7 @@ export class DeviceBroker {
     // A process restart never resurrects an old lease or its fencing generation.
     this.fence++;
     await this.persist();
+    this.started = true;
   }
 
   private persist() {
@@ -74,13 +79,17 @@ export class DeviceBroker {
    * An async acquire rechecks this count after probing the OS session.
    */
   beginLocalControl(): () => void {
-    if (this.current() || this.pending.size || this.uncertain)
+    if (!this.started || this.current() || this.pending.size || this.uncertain)
       throw new ApiError('permission_denied', 'Desktop is reserved or awaiting reconciliation');
     this.localOperations++;
     let released = false;
     return () => {
-      if (!released) this.localOperations--;
+      if (released) return;
       released = true;
+      if (--this.localOperations === 0) {
+        this.localIdle?.();
+        this.localIdle = undefined;
+      }
     };
   }
 
@@ -136,6 +145,8 @@ export class DeviceBroker {
     }
     if (this.draining) throw new ApiError('limit_exceeded', 'Device channel is reconnecting; request was not dispatched');
     const operation = this.perform(request, execute);
+    if (request.action !== 'call' || DESKTOP_TOOLS.has(request.name) || this.additionalDesktopTools.has(request.name))
+      this.desktopOperations.add(operation);
     const receipt: Receipt = { digest, pending: operation };
     this.receipts.set(request.id, receipt);
     try {
@@ -145,6 +156,8 @@ export class DeviceBroker {
     } catch (error) {
       this.settle(request.id, receipt, toApiError(error).toBody());
       throw error;
+    } finally {
+      this.desktopOperations.delete(operation);
     }
   }
 
@@ -225,6 +238,15 @@ export class DeviceBroker {
   private ttl(value: number) {
     if (!Number.isFinite(value) || value < 1000 || value > 300_000) throw new ApiError('invalid_request', 'Lease ttl_ms must be between 1000 and 300000');
     return value;
+  }
+
+  /** The identity lock must outlive every in-flight operation's final ledger write. */
+  async stop() {
+    this.started = false;
+    await this.disconnect();
+    if (this.localOperations) await new Promise<void>(resolve => { this.localIdle = resolve; });
+    await Promise.allSettled(this.desktopOperations);
+    await this.writes;
   }
 
   async disconnect() {
