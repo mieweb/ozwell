@@ -15,6 +15,7 @@ import { ptyAvailable } from './process/pty.js';
 import type { Socket } from 'node:net';
 import type { FastifyInstance } from 'fastify';
 import type { DeviceConnector as Connector } from './device/connector.js';
+import { requireDesktop } from './device/session-info.js';
 import { EmergencyCircuit, emergencyPath, fireEmp, rearmEmp, EMP_EXIT, EMP_LATCHED_EXIT, EMP_MESSAGE, PLAQUE } from './neb/emergency.js';
 import { hasAsset } from './neb/assets.js';
 import { promptEnrollmentKey } from './neb/pairing.js';
@@ -192,7 +193,7 @@ async function main() {
     desktop = native;
     a11y = config.a11y === 'off' ? null : new WindowsA11y(config.a11y, log, native);
   } else {
-    const x11 = new Desktop(config.display, log);
+    const x11 = new Desktop(config.display, log, () => requireDesktop({ desktop, config }));
     desktop = x11;
     a11y = config.a11y === 'off' ? null : new A11y(config.a11y, log, x11);
   }

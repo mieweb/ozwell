@@ -30,7 +30,7 @@ export class InputController {
   private loading: Promise<void> | null = null;
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(private s: XSession) {
+  constructor(private s: XSession, private readonly checkInput?: () => Promise<void>) {
     this.minKeycode = s.display.min_keycode;
     this.maxKeycode = s.display.max_keycode;
     s.on('xevent', (ev: any) => {
@@ -49,7 +49,21 @@ export class InputController {
 
   /** Serialize all input so that concurrent API calls don't interleave key sequences. */
   run<T>(fn: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(fn, fn);
+    // The physical desktop can lock while a request waits in the queue or
+    // between XTEST events. Virtual desktops omit the login-session guard.
+    const check = this.checkInput;
+    const dispatch = check ? async () => {
+      try {
+        await check();
+        return await fn();
+      } catch (error) {
+        // A guard can interrupt a chord or drag after only some presses.
+        // Releases must remain possible while the desktop is locked.
+        if (this.pressedKeys.size || this.pressedButtons.size) await this.releaseAll();
+        throw error;
+      }
+    } : fn;
+    const next = this.queue.then(dispatch, dispatch);
     this.queue = next.catch(() => undefined);
     return next;
   }
@@ -104,6 +118,7 @@ export class InputController {
     const syms = new Array(this.perKeycode || 2).fill(0);
     syms[0] = keysym;
     if (syms.length > 1) syms[1] = keysym;
+    if (this.checkInput) await this.checkInput();
     this.remapping = true;
     try {
       this.s.X.ChangeKeyboardMapping(kc, syms.length, syms);
@@ -135,6 +150,7 @@ export class InputController {
   async keyRaw(keysym: number, down: boolean): Promise<void> {
     if (down) {
       const loc = await this.locate(keysym);
+      if (this.checkInput) await this.checkInput();
       this.pressedKeys.set(keysym, loc.keycode);
       this.fake(KeyPress, loc.keycode);
     } else {
@@ -155,6 +171,7 @@ export class InputController {
     const loc = await this.locate(keysym);
     if (loc.level !== 1) return this.keyRaw(keysym, down);
     const shift = await this.locate(XK.Shift_L);
+    if (this.checkInput) await this.checkInput();
     this.fake(KeyPress, shift.keycode);
     this.pressedKeys.set(keysym, loc.keycode);
     this.fake(KeyPress, loc.keycode);
@@ -177,6 +194,7 @@ export class InputController {
     const needShift = loc.level === 1 && !mods.includes('shift') && !isModifierKeysym(keysym);
     if (needShift) mods.push('shift');
     await this.modifiersDown(mods);
+    if (this.checkInput) await this.checkInput();
     this.fake(KeyPress, loc.keycode);
     if (opts.holdMs) { await this.s.sync(); await sleep(opts.holdMs); }
     this.fake(KeyRelease, loc.keycode);
@@ -193,11 +211,13 @@ export class InputController {
   }
 
   async moveTo(x: number, y: number): Promise<void> {
+    if (this.checkInput) await this.checkInput();
     this.fake(MotionNotify, 0, Math.round(x), Math.round(y));
     await this.s.sync();
   }
 
   async button(button: number, down: boolean): Promise<void> {
+    if (down && this.checkInput) await this.checkInput();
     if (down) this.pressedButtons.add(button); else this.pressedButtons.delete(button);
     this.fake(down ? ButtonPress : ButtonRelease, button);
     await this.s.sync();

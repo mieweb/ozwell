@@ -74,7 +74,7 @@ export class Desktop implements DesktopBackend {
   readonly registry = new ScreenshotRegistry();
   private ctlCache: Controllers | null = null;
 
-  constructor(displayName: string, readonly log: Logger) {
+  constructor(displayName: string, readonly log: Logger, private readonly checkInput?: () => Promise<void>) {
     this.x = new XManager(displayName, log);
     this.presence = new Presence(this.bus);
     this.x.on('session', (s: XSession) => { m.xConnected.set(1); this.attach(s); });
@@ -129,7 +129,7 @@ export class Desktop implements DesktopBackend {
   private attach(s: XSession) {
     const ctl: Controllers = {
       s,
-      input: new InputController(s),
+      input: new InputController(s, this.checkInput),
       windows: new WindowManager(s),
       clipboard: new Clipboard(s),
     };
@@ -408,12 +408,16 @@ export class Desktop implements DesktopBackend {
 
   private async paste(ctl: Controllers, text: string) {
     const prev = await ctl.clipboard.read().catch(() => null);
+    if (this.checkInput) await this.checkInput();
     await ctl.clipboard.write({ text });
-    await sleep(30);
-    await ctl.input.tap(this.keysym('v'), { modifiers: ['ctrl'] });
-    await sleep(200);
-    if (prev && (prev.text !== undefined || prev.image_png_base64)) {
-      await ctl.clipboard.write({ text: prev.text, image_png_base64: prev.image_png_base64 });
+    try {
+      await sleep(30);
+      await ctl.input.tap(this.keysym('v'), { modifiers: ['ctrl'] });
+      await sleep(200);
+    } finally {
+      if (prev && (prev.text !== undefined || prev.image_png_base64)) {
+        await ctl.clipboard.write({ text: prev.text, image_png_base64: prev.image_png_base64 });
+      }
     }
   }
 }
