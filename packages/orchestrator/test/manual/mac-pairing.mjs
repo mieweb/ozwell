@@ -17,19 +17,19 @@ const run = promisify(execFile);
 const owner = 'local-macos-test';
 const osPath = '/usr/bin:/bin:/usr/sbin:/sbin';
 const [release, option, ...extra] = process.argv.slice(2);
-const appName = 'Ozwell Connect.app';
+const appName = 'Ozwell Control.app';
 const bundleID = 'org.mieweb.ozwell.connect-neb';
 const candidate = release && basename(release) === appName;
 if (process.platform !== 'darwin' || !release || (option && option !== '--gui') || extra.length) {
-  throw new Error('Usage on macOS: node --experimental-transform-types mac-pairing.mjs <release-directory | Ozwell Connect.app> [--gui]');
+  throw new Error('Usage on macOS: node --experimental-transform-types mac-pairing.mjs <release-directory | Ozwell Control.app> [--gui]');
 }
 
 async function checkBundle(app) {
   const contents = join(app, 'Contents');
   const info = JSON.parse((await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', join(contents, 'Info.plist')])).stdout);
   assert.equal(info.CFBundleIdentifier, bundleID);
-  assert.equal(info.CFBundleDisplayName, 'Ozwell Connect');
-  assert.equal(info.CFBundleExecutable, 'OzwellConnect');
+  assert.equal(info.CFBundleDisplayName, 'Ozwell Control');
+  assert.equal(info.CFBundleExecutable, 'OzwellControl');
   assert.ok(info.NSScreenCaptureUsageDescription);
   const helper = join(contents, 'Helpers/cua-driver');
   const requirement = '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists';
@@ -131,7 +131,7 @@ async function nativeWindow(app, home, origin, server, work) {
 const work = await mkdtemp(join(tmpdir(), 'ozwell-mac-pairing-'));
 const mount = join(work, 'mounted');
 const home = join(work, 'home');
-const image = join(work, 'Ozwell Connect.dmg');
+const image = join(work, 'Ozwell Control.dmg');
 let server, mounted = false;
 try {
   await Promise.all([mkdir(mount), mkdir(home, { mode: 0o700 })]);

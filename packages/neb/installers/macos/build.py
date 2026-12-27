@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the standalone Ozwell Connect.app or package its signed release."""
+"""Build the standalone Ozwell Control.app or package its signed release."""
 import argparse
 import hashlib
 import json
@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 APP_ID = 'org.mieweb.ozwell.connect-neb'
 HELPER_ID = APP_ID + '.cua-driver'
-APP_NAME = 'Ozwell Connect'
+APP_NAME = 'Ozwell Control'
 VERSION = '0.2.0'
 CLI_SHA256 = '0febcd0d8052dbdf884894ac48a35d3a59e1127a6319a0a7d18ab4cb9c976207'
 LOCK_SHA256 = 'd80d7fba54b40e476c1a39a793e3dd6e53a1f1e490d3d26b2e58665ced75fc3e'
@@ -165,20 +165,20 @@ def sign(identity, path, entitlements=None, identifier=None):
 
 def build_app(app, cli, cache, identity):
     if app.exists():
-        raise ValueError('Choose a new output path for Ozwell Connect.app')
+        raise ValueError('Choose a new output path for Ozwell Control.app')
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
-        staged = temp / 'Ozwell Connect.app'
+        staged = temp / 'Ozwell Control.app'
         contents = staged / 'Contents'
         resources, binaries, helpers = [contents / folder for folder in ['Resources', 'MacOS', 'Helpers']]
         resources.mkdir(parents=True)
         binaries.mkdir()
         helpers.mkdir()
         (contents / 'Info.plist').write_bytes(plistlib.dumps({
-            'CFBundleExecutable': 'OzwellConnect', 'CFBundleIdentifier': APP_ID,
+            'CFBundleExecutable': 'OzwellControl', 'CFBundleIdentifier': APP_ID,
             'CFBundleName': APP_NAME, 'CFBundleDisplayName': APP_NAME,
             'CFBundleDevelopmentRegion': 'en', 'CFBundleIconFile': 'AppIcon',
-            'NSScreenCaptureUsageDescription': 'Ozwell Connect checks screen access locally, then shows your screen to the viewer when you start sharing.',
+            'NSScreenCaptureUsageDescription': 'Ozwell Control checks screen access locally, then shows your screen to the viewer when you start sharing.',
             'CFBundlePackageType': 'APPL', 'CFBundleInfoDictionaryVersion': '6.0',
             'CFBundleShortVersionString': VERSION, 'CFBundleVersion': VERSION,
             'LSMinimumSystemVersion': '14.0', 'OzwellCLIArchiveSHA256': CLI_SHA256,
@@ -191,7 +191,7 @@ def build_app(app, cli, cache, identity):
             '-Wall', '-Wextra', '-Werror', '-fobjc-arc', '-framework', 'AppKit', '-framework', 'Security',
             '-framework', 'ApplicationServices', '-framework', 'ScreenCaptureKit',
             '-framework', 'CoreGraphics', '-framework', 'QuartzCore',
-            '-o', binaries / 'OzwellConnect', *sorted(HERE.glob('*.m')))
+            '-o', binaries / 'OzwellControl', *sorted(HERE.glob('*.m')))
         for target in sorted([*modules.rglob('*.node'), *modules.rglob('*.dylib'), *modules.rglob('spawn-helper')]):
             if target.name == 'spawn-helper':
                 target.chmod(0o755)
@@ -214,9 +214,9 @@ def check_app(app):
     info = plistlib.loads((contents / 'Info.plist').read_bytes())
     if (info.get('CFBundleIdentifier'), info.get('CFBundleVersion'), info.get('OzwellCLIArchiveSHA256'),
             info.get('CFBundleDisplayName'), info.get('CFBundleExecutable')) != (
-            APP_ID, VERSION, CLI_SHA256, APP_NAME, 'OzwellConnect'):
-        raise ValueError('Expected the matching standalone Ozwell Connect release.')
-    for relative in ['MacOS/OzwellConnect', 'Helpers/node', 'Helpers/cua-driver']:
+            APP_ID, VERSION, CLI_SHA256, APP_NAME, 'OzwellControl'):
+        raise ValueError('Expected the matching standalone Ozwell Control release.')
+    for relative in ['MacOS/OzwellControl', 'Helpers/node', 'Helpers/cua-driver']:
         arches = subprocess.check_output(['xcrun', 'lipo', '-archs', contents / relative], text=True)
         if set(arches.split()) != {'arm64', 'x86_64'}:
             raise ValueError(f'{relative} must support arm64 and x86_64')

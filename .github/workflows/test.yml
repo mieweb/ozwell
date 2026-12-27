@@ -20,7 +20,7 @@ jobs:
       - run: npm run typecheck --workspace @mieweb/neb
       - if: runner.os == 'Linux'
         run: npm test --workspace @mieweb/neb
-      - name: Test the Ozwell Connect setup guide and embedded driver checks
+      - name: Test the Ozwell Control setup guide and embedded driver checks
         if: runner.os == 'macOS'
         working-directory: packages/neb/installers/macos
         run: |

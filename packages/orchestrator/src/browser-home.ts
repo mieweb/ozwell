@@ -133,8 +133,8 @@ export function browserPairing(
       <ul class="downloads">${downloads.map(target => {
         const filename = 'ozwell-' + target.file;
         const instruction = target.platform === 'macos'
-          ? target.guidedSetup
-            ? 'Drag <strong>Ozwell Connect</strong> to <strong>Applications</strong>, then open it there. Keep the disk image open and select it when asked. Choose <strong>Desktop</strong> for a guided setup.'
+          ? target.macApp
+            ? `Drag <strong>${escapeHtml(target.macApp)}</strong> to <strong>Applications</strong>, then open it there. Keep the disk image open and select it when asked. Choose <strong>Desktop</strong> for a guided setup.`
             : 'Open the disk image and double-click <strong>Connect Neb</strong>.'
           : target.platform === 'windows' ? 'Double-click the downloaded application.'
           : `In the download folder, run <code>sh ./${filename}</code>.`;

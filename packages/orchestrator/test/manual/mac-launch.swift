@@ -53,14 +53,14 @@ func cancelAndWait(_ ui: AXUIElement, _ app: NSRunningApplication) throws {
 }
 func run() throws {
     let args = Array(CommandLine.arguments.dropFirst())
-    try check(args.count == 3 || args.count == 4, "Expected Ozwell Connect.app, isolated-home, expected-origin and optionally the loopback status file")
+    try check(args.count == 3 || args.count == 4, "Expected Ozwell Control.app, isolated-home, expected-origin and optionally the loopback status file")
     let console = CGSessionCopyCurrentDictionary() as? [String: Any]
     try check(console?[kCGSessionOnConsoleKey as String] as? Bool == true &&
         console?["CGSSessionScreenIsLocked"] as? Bool != true,
         "An unlocked interactive console session is required for the LaunchServices window check")
     try check(AXIsProcessTrusted(), "The test runner requires existing Accessibility access to inspect its own app window")
     let appURL = URL(fileURLWithPath: args[0]).standardizedFileURL
-    try check(appURL.lastPathComponent == "Ozwell Connect.app", "Expected Ozwell Connect.app")
+    try check(appURL.lastPathComponent == "Ozwell Control.app", "Expected Ozwell Control.app")
     let home = URL(fileURLWithPath: args[1]).standardizedFileURL
     let fm = FileManager.default
     let origin = args[2]
@@ -95,7 +95,7 @@ func run() throws {
     ]
     var opened: NSRunningApplication?, launchError: Error?
     NSWorkspace.shared.openApplication(at: appURL, configuration: config) { opened = $0; launchError = $1 }
-    try wait(75, for: "Timed out waiting for LaunchServices to open Ozwell Connect") { opened != nil || launchError != nil }
+    try wait(75, for: "Timed out waiting for LaunchServices to open Ozwell Control") { opened != nil || launchError != nil }
     if let launchError { throw launchError }
     guard let app = opened else { throw SmokeFailure.failed("No launched app") }
     defer { if !app.isTerminated { app.terminate() } }
@@ -147,7 +147,7 @@ func run() throws {
         button(ui, "Cancel") != nil && allControls(ui).contains { (attr($0, kAXValueAttribute) as? String) == "Sharing stopped." }
     }
     try cancelAndWait(ui, app)
-    print("Ozwell Connect reconnected the existing device with no resources shared. Stop sharing disconnected it.")
+    print("Ozwell Control reconnected the existing device with no resources shared. Stop sharing disconnected it.")
 }
 do { try run() }
 catch { FileHandle.standardError.write(Data("Mac launch smoke failed: \(error)\n".utf8)); exit(1) }

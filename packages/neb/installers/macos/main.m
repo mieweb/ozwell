@@ -121,7 +121,7 @@ static NSBox *separator(void) {
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 546, 505)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable
         backing:NSBackingStoreBuffered defer:NO];
-    _window.title = @"Ozwell Connect";
+    _window.title = @"Ozwell Control";
     _window.delegate = self;
     _window.releasedWhenClosed = NO;
     NSImageView *icon = [NSImageView imageViewWithImage:NSApp.applicationIconImage];
@@ -212,7 +212,7 @@ static NSBox *separator(void) {
     panel.canChooseDirectories = YES;
     panel.canChooseFiles = NO;
     panel.directoryURL = [NSURL fileURLWithPath:@"/Volumes"];
-    panel.message = L(@"Choose the mounted Ozwell Connect disk from Add device. Your invitation stays outside the app.");
+    panel.message = L(@"Choose the mounted Ozwell Control disk from Add device. Your invitation stays outside the app.");
     panel.prompt = L(@"Use disk");
     if ([panel runModal] != NSModalResponseOK) return;
     NSString *link = invitationAt(panel.URL);
@@ -251,7 +251,7 @@ static NSBox *separator(void) {
     folder.toolTip = root;
     return YES;
 invalid:
-    _status.stringValue = L(@"Could not read your saved sharing settings. Check sharing.json and reopen Ozwell Connect.");
+    _status.stringValue = L(@"Could not read your saved sharing settings. Check sharing.json and reopen Ozwell Control.");
     return NO;
 }
 
@@ -286,7 +286,7 @@ invalid:
 
 - (void)explainAccess {
     if (!_configOK || _busy) return;
-    if (_installing) _status.stringValue = L(@"Drag Ozwell Connect to Applications. Quit this copy and open the installed app to continue.");
+    if (_installing) _status.stringValue = L(@"Drag Ozwell Control to Applications. Quit this copy and open the installed app to continue.");
     else if (!_origin) _status.stringValue = L(@"Open the disk image from Add device, then choose it to confirm the server.");
     else switch (_step) {
         case OZChoose:
@@ -594,7 +594,7 @@ int main(void) {
         NSMenu *menu = [NSMenu new];
         NSMenuItem *appItem = [menu addItemWithTitle:@"" action:nil keyEquivalent:@""];
         NSMenu *appMenu = [NSMenu new];
-        [appMenu addItemWithTitle:L(@"Quit Ozwell Connect") action:@selector(terminate:) keyEquivalent:@"q"];
+        [appMenu addItemWithTitle:L(@"Quit Ozwell Control") action:@selector(terminate:) keyEquivalent:@"q"];
         appItem.submenu = appMenu;
         app.mainMenu = menu;
         __attribute__((objc_precise_lifetime)) ConnectWindow *delegate = [ConnectWindow new];

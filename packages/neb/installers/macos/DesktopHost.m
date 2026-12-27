@@ -144,13 +144,13 @@ static void endChild(NSTask *task) {
                     });
                     break;
                 }
-                case 2: [self fail:NSLocalizedString(@"Could not confirm Ozwell Connect owns this helper. Reopen the installed app.", nil)]; break;
-                case 3: [self fail:NSLocalizedString(@"Recheck both permissions in Settings, then quit and reopen Ozwell Connect.", nil)]; break;
+                case 2: [self fail:NSLocalizedString(@"Could not confirm Ozwell Control owns this helper. Reopen the installed app.", nil)]; break;
+                case 3: [self fail:NSLocalizedString(@"Recheck both permissions in Settings, then quit and reopen Ozwell Control.", nil)]; break;
                 default: [self fail:NSLocalizedString(@"Could not check the local helper. Try again or skip Desktop.", nil)];
             }
         });
     };
-    if (![_probe launchAndReturnError:nil]) [self fail:NSLocalizedString(@"Could not start the screen check. Reinstall Ozwell Connect.", nil)];
+    if (![_probe launchAndReturnError:nil]) [self fail:NSLocalizedString(@"Could not start the screen check. Reinstall Ozwell Control.", nil)];
 }
 
 - (void)waitForSocket:(NSTask *)task until:(NSDate *)deadline {
@@ -203,7 +203,7 @@ static void endChild(NSTask *task) {
         });
     };
     if (![_driver launchAndReturnError:nil]) {
-        [self fail:NSLocalizedString(@"Could not launch the private desktop helper. Reinstall Ozwell Connect.", nil)];
+        [self fail:NSLocalizedString(@"Could not launch the private desktop helper. Reinstall Ozwell Control.", nil)];
         return;
     }
     [self waitForSocket:_driver until:[NSDate dateWithTimeIntervalSinceNow:15]];

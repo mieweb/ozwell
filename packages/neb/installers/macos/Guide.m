@@ -68,7 +68,7 @@ static CGFloat ease(CGFloat t) {
         CGFloat x = left + (right - left) * travel, y = 43 - 13 * sin(M_PI * travel);
         CGFloat drag = ease((t - 1.1) / .2) * (1 - drop);
         picture(_icon, NSMakeRect(left - 29, 14, 58, 58), 1 - .65 * drag);
-        caption(@"Ozwell Connect", NSMakePoint(left, 73), 12, YES);
+        caption(@"Ozwell Control", NSMakePoint(left, 73), 12, YES);
         caption(@"⟶", NSMakePoint(width / 2, 24), 26, YES);
         if (travel > .85) roundedRect(NSMakeRect(right - 39, 10, 78, 65), 10, [accent() colorWithAlphaComponent:.14]);
         picture(_folder, NSMakeRect(right - 32, 10, 64, 64), 1);
@@ -102,7 +102,7 @@ static CGFloat ease(CGFloat t) {
             caption(NSLocalizedString(@"Desktop", nil), NSMakePoint(71, 53), 15, NO);
         } else {
             picture(_icon, NSMakeRect(26, 47, 32, 32), 1);
-            caption(@"Ozwell Connect", NSMakePoint(67, 53), 15, NO);
+            caption(@"Ozwell Control", NSMakePoint(67, 53), 15, NO);
             target = NSMakeRect(width - 82, 50, 44, 26);
             roundedRect(target, 13, on > .35 ? NSColor.systemBlueColor : NSColor.tertiaryLabelColor);
             roundedRect(NSMakeRect(target.origin.x + 2 + 18 * on, 52, 22, 22), 11, NSColor.whiteColor);
@@ -196,7 +196,7 @@ static void setGrant(NSTextField *field, BOOL granted, BOOL reviewing, NSString 
     _panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 398, 540)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskUtilityWindow
         backing:NSBackingStoreBuffered defer:YES];
-    _panel.title = NSLocalizedString(@"Ozwell Connect • Setup guide", nil);
+    _panel.title = NSLocalizedString(@"Ozwell Control • Setup guide", nil);
     _panel.delegate = self;
     _panel.floatingPanel = YES;
     _panel.hidesOnDeactivate = NO;
@@ -339,7 +339,7 @@ static void setGrant(NSTextField *field, BOOL granted, BOOL reviewing, NSString 
     switch (step) {
         case OZInstall:
             _headline.stringValue = NSLocalizedString(@"Install the app", nil);
-            _body.stringValue = NSLocalizedString(@"Drag Ozwell Connect from the disk image into Applications. Open the copy in Applications.", nil);
+            _body.stringValue = NSLocalizedString(@"Drag Ozwell Control from the disk image into Applications. Open the copy in Applications.", nil);
             _hint.stringValue = NSLocalizedString(@"Keep the disk image open. Select it if asked for your invitation.", nil);
             _action.title = NSLocalizedString(@"Open Applications", nil);
             break;
@@ -353,9 +353,9 @@ static void setGrant(NSTextField *field, BOOL granted, BOOL reviewing, NSString 
         case OZInput:
             _headline.stringValue = step == OZScreen ? NSLocalizedString(@"Allow screen viewing", nil) : NSLocalizedString(@"Allow remote input", nil);
             _body.stringValue = step == OZScreen
-                ? NSLocalizedString(@"Turn on Ozwell Connect in Screen & System Audio Recording (or Screen Recording). Viewers can see open windows and notifications.", nil)
-                : NSLocalizedString(@"Turn on Ozwell Connect under Accessibility. This allows remote clicks, scrolling and typing in your apps.", nil);
-            _hint.stringValue = NSLocalizedString(@"In System Settings → Privacy & Security, click + if Ozwell Connect is missing. Select it in Applications and click Open. Authenticate or choose Quit & Reopen if asked.", nil);
+                ? NSLocalizedString(@"Turn on Ozwell Control in Screen & System Audio Recording (or Screen Recording). Viewers can see open windows and notifications.", nil)
+                : NSLocalizedString(@"Turn on Ozwell Control under Accessibility. This allows remote clicks, scrolling and typing in your apps.", nil);
+            _hint.stringValue = NSLocalizedString(@"In System Settings → Privacy & Security, click + if Ozwell Control is missing. Select it in Applications and click Open. Authenticate or choose Quit & Reopen if asked.", nil);
             _action.title = NSLocalizedString(@"Open Settings", nil);
             break;
         case OZVerify:
@@ -364,7 +364,7 @@ static void setGrant(NSTextField *field, BOOL granted, BOOL reviewing, NSString 
             _body.stringValue = NSLocalizedString(@"This local test captures one frame and discards it without saving or sending it. Sharing stays off.", nil);
             _hint.stringValue = step == OZVerify
                 ? NSLocalizedString(@"Review any additional screen capture request from macOS.", nil)
-                : NSLocalizedString(@"Check Screen Recording in Privacy & Security, then try again. If needed, quit and reopen Ozwell Connect.", nil);
+                : NSLocalizedString(@"Check Screen Recording in Privacy & Security, then try again. If needed, quit and reopen Ozwell Control.", nil);
             _action.title = step == OZVerify ? NSLocalizedString(@"Check screen", nil) : NSLocalizedString(@"Try again", nil);
             break;
         case OZChecking:
@@ -375,7 +375,7 @@ static void setGrant(NSTextField *field, BOOL granted, BOOL reviewing, NSString 
             break;
         case OZReady:
             _headline.stringValue = NSLocalizedString(@"Ready to share", nil);
-            _body.stringValue = NSLocalizedString(@"Your screen check passed. Sharing is off until you choose Start sharing in Ozwell Connect.", nil);
+            _body.stringValue = NSLocalizedString(@"Your screen check passed. Sharing is off until you choose Start sharing in Ozwell Control.", nil);
             _hint.stringValue = NSLocalizedString(@"The viewer starts with input off. Enable control allows clicks and typing. Use Stop sharing on your Mac to end access.", nil);
             _action.title = NSLocalizedString(@"Done", nil);
             break;

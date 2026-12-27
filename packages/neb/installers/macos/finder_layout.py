@@ -31,5 +31,5 @@ if __name__ == '__main__':
             'iconSize': 128.0,
             'gridSpacing': 100.0,
         }
-        layout['Ozwell Connect.app']['Iloc'] = (150, 123)
+        layout['Ozwell Control.app']['Iloc'] = (150, 123)
         layout['Applications']['Iloc'] = (450, 123)

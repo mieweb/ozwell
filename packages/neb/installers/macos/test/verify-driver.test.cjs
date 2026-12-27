@@ -10,7 +10,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const { createServer } = require('node:net');
 const { join } = require('node:path');
 
-const bundle = 'org.test.OzwellConnect';
+const bundle = 'org.test.OzwellControl';
 const pid = 1234;
 const tool = structuredContent => ({ content: [], structuredContent, isError: false });
 

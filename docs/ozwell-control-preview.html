@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
-<title>Ozwell Connect · Mac setup walkthrough</title>
+<title>Ozwell Control · Mac setup walkthrough</title>
 <style>
 * { box-sizing: border-box }
 :root { --ink: #102e30; --muted: #486366; --green: #076953; --accent: #087b62 }
@@ -161,7 +161,7 @@ li { margin-bottom: .55em }
 </defs>
 </svg>
 <main>
-  <div class="player" role="region" aria-label="Ozwell Connect setup demonstration">
+  <div class="player" role="region" aria-label="Ozwell Control setup demonstration">
     <div id="viewport">
       <div id="stage">
         <svg class="wallpaper" width="1280" height="720" viewBox="0 0 1280 720" aria-hidden="true">
@@ -178,7 +178,7 @@ li { margin-bottom: .55em }
           <path d="M-10 515C332 396 436 736 858 499Q1103 355 1300 408V740H-10Z" fill="url(#ridge)" opacity=".85"/>
           <path d="M-10 631Q230 553 527 589T1290 564V735H-10Z" fill="#e9f6ed" opacity=".57"/>
         </svg>
-        <div class="brand"><span id="mark" style="display:contents"></span>Ozwell Connect<span>Mac setup</span></div>
+        <div class="brand"><span id="mark" style="display:contents"></span>Ozwell Control<span>Mac setup</span></div>
         <div class="preview" id="example"></div>
         <div aria-hidden="true">
           <div id="window" class="panel">
@@ -213,11 +213,11 @@ li { margin-bottom: .55em }
     <summary>Read the five steps</summary>
     <p>This is a simulation. It cannot change your settings or share your screen.</p>
     <ol>
-      <li>Drag Ozwell Connect into Applications. Open the installed app. Keep the disk image mounted and select it if asked for the invitation.</li>
+      <li>Drag Ozwell Control into Applications. Open the installed app. Keep the disk image mounted and select it if asked for the invitation.</li>
       <li>Confirm the server and select Desktop. Leave Shell and Files off unless you intend to share them.</li>
-      <li>In System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording, enable Ozwell Connect for screen access. Some versions say Screen Recording. Skip the audio-only list.</li>
-      <li>Under Privacy &amp; Security → Accessibility, enable Ozwell Connect for mouse and keyboard control. In either list, use + to add the installed app if missing. Authenticate or quit and reopen if macOS asks.</li>
-      <li>Review the local screen check. It discards the test frame. Once verified, choose Start sharing when ready. The web viewer starts with input off. Use Enable control for input and Stop sharing on the Mac to end access.</li>
+      <li>In System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording, enable Ozwell Control for screen access. Some versions say Screen Recording. Skip the audio-only list.</li>
+      <li>Under Privacy &amp; Security → Accessibility, enable Ozwell Control for mouse and keyboard control. In either list, use + to add the installed app if missing. Authenticate or quit and reopen if macOS asks.</li>
+      <li>Choose Check screen for a local test. It discards the frame. Once verified, click Done, then choose Start sharing in the main window when ready. The web viewer starts with input off. Use Enable control for input and Stop sharing on the Mac to end access.</li>
     </ol>
   </details>
   <noscript>Enable JavaScript for the animation or read the steps above.</noscript>
@@ -228,10 +228,10 @@ li { margin-bottom: .55em }
 const el = id => document.getElementById(id);
 const icon = (id, size = 24) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 ${['logo','folderIcon'].includes(id) ? (id === 'logo' ? '100 100' : '160 140') : '24 24'}" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><use href="#${id}" stroke="${['logo','folderIcon'].includes(id) ? 'none' : 'currentColor'}"/></svg>`;
 const steps = [
-  ['Install', 0, 'Install the app', 'Drag <b>Ozwell Connect</b> into <b>Applications</b>. Then open it from Applications.'],
+  ['Install', 0, 'Install the app', 'Drag <b>Ozwell Control</b> into <b>Applications</b>. Then open it from Applications.'],
   ['Choose Desktop', 6, 'Choose Desktop', 'Check the server address. Select <b>Desktop</b> to set up screen sharing and remote control.'],
-  ['Screen Recording', 12, 'Allow screen viewing', 'In <b>Screen &amp; System Audio Recording</b>, turn on <b>Ozwell Connect</b> so the viewer can see your screen.'],
-  ['Accessibility', 20, 'Allow remote input', 'In <b>Accessibility</b>, turn on <b>Ozwell Connect</b> to allow mouse clicks, scrolling and typing.'],
+  ['Screen Recording', 12, 'Allow screen viewing', 'In <b>Screen &amp; System Audio Recording</b>, turn on <b>Ozwell Control</b> so the viewer can see your screen.'],
+  ['Accessibility', 20, 'Allow remote input', 'In <b>Accessibility</b>, turn on <b>Ozwell Control</b> to allow mouse clicks, scrolling and typing.'],
   ['Review', 28, 'Check the screen', 'Choose <b>Check screen</b> for a local test. If macOS asks for permission to capture the screen, review the request.']
 ];
 const duration = 37;
@@ -256,7 +256,7 @@ el('chapters').innerHTML = steps.map(([name], i) =>
 const chapters = [...el('chapters').querySelectorAll('button')];
 function install() {
   return `<div class="install">
-    <div class="item" id="app"><div class="icon" id="source">${icon('logo', 124)}</div>Ozwell Connect</div>
+    <div class="item" id="app"><div class="icon" id="source">${icon('logo', 124)}</div>Ozwell Control</div>
     <svg id="arrow" viewBox="0 0 132 60" stroke="currentColor" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
       <path d="M10 30h105" stroke-dasharray="2 12"/><path d="M97 13l18 17-18 17"/></svg>
     <div class="item" id="folder"><div class="icon" id="target">${icon('folderIcon', 154)}</div><span class="caption">Applications</span></div>
@@ -276,7 +276,7 @@ function settings(screen) {
   const purpose = screen ? 'Allow these applications to record your screen and system audio.' :
     'Allow the applications below to control your computer.';
   return `<div class="settings"><h2>${pane}</h2><p>${purpose}</p>
-    <div class="list"><div class="settingRow">${icon('logo', 43)}Ozwell Connect<span id="toggle" class="toggle"><i></i></span></div>
+    <div class="list"><div class="settingRow">${icon('logo', 43)}Ozwell Control<span id="toggle" class="toggle"><i></i></span></div>
     <div class="add">+<span>−</span></div></div></div>`;
 }
 function confirmation(art, title, copy, action, busy = false) {
@@ -302,18 +302,18 @@ function drawScene(i, key) {
   if (previousScene === key) return;
   previousScene = key;
   const pane = key.startsWith('pane');
-  el('windowTitle').textContent = pane ? 'System Settings  ›  Privacy & Security' : 'Ozwell Connect';
+  el('windowTitle').textContent = pane ? 'System Settings  ›  Privacy & Security' : 'Ozwell Control';
   if (key === 'disk') el('scene').innerHTML = install();
   else if (key === 'choices') el('scene').innerHTML = choices();
   else if (pane) el('scene').innerHTML = settings(i === 2);
   else if (key === 'ask2') el('scene').innerHTML = confirmation('monitor','Screen Recording',
     'The viewer can see what’s on your screen, including notifications and other open windows.', 'Open Settings');
   else if (key === 'ask3') el('scene').innerHTML = confirmation('mouse','Accessibility',
-    'Allow Ozwell Connect to send clicks and keystrokes to apps on this Mac during remote control.', 'Open Settings');
+    'Allow Ozwell Control to send clicks and keystrokes to apps on this Mac during remote control.', 'Open Settings');
   else if (key === 'ready') el('scene').innerHTML = confirmation('check','Ready to share',
     'Screen check passed. Start sharing to make this desktop available through ozwell.os.mieweb.org.', 'Start sharing');
   else el('scene').innerHTML = confirmation('shield', 'Verify screen access',
-    'Ozwell Connect will capture one frame on this Mac and discard it without saving or sending it.',
+    'Ozwell Control will capture one frame on this Mac and discard it without saving or sending it.',
     key === 'test' ? 'Check screen' : 'Checking…', key === 'checking');
 }
 function describe(i, t, key) {
@@ -331,11 +331,11 @@ function describe(i, t, key) {
     if (i === 1) details += tip('These permissions apply to Desktop. You can leave Shell and Files off.');
     else if (i < 4) {
       if (t < 1.9) details += tip('Choose <b>Open Settings</b> to go straight to the right pane.');
-      else if (t < 5.6) details += tip('App missing? Click <b>+</b>, choose <b>Ozwell Connect</b> in Applications, then click <b>Open</b>.');
+      else if (t < 5.6) details += tip('App missing? Click <b>+</b>, choose <b>Ozwell Control</b> in Applications, then click <b>Open</b>.');
       else details += tip('If macOS asks, authenticate or choose <b>Quit &amp; Reopen</b> to apply the change.');
     } else if (key === 'ready') {
       title = 'You’re in control';
-      copy = 'Choose <b>Start sharing</b> when ready. The viewer can then select <b>Enable control</b> for mouse and keyboard access.';
+      copy = 'Click <b>Done</b>, then <b>Start sharing</b> in the main window. The viewer can choose <b>Enable control</b> for clicks and typing.';
       details += tip('Use <b>Stop sharing</b> on this Mac to end desktop access.', 'shield');
     } else details += tip('This check stays on your Mac. Sharing remains off.', 'shield');
   }

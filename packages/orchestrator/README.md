@@ -18,10 +18,11 @@ client settings, session lifetime and how to keep existing device ownership
 when moving from oauth2-proxy. [Configure browser sign-in](../../docs/orchestrator.md#browser-sign-in-with-openid-connect)
 
 Click **Add device** to generate a three-minute pairing link. On the computer
-you want to share, double-click the Windows `.exe`, follow the
-[macOS installer instructions](../../docs/neb.md#macos) beside the download,
-or run the Linux `.sh` with `sh`. The downloads include their runtime. The dashboard also
-offers curl and npx commands for people who already use Node.js.
+you want to share, double-click the Windows `.exe`, install
+[Ozwell Control for macOS](../../docs/ozwell-control-macos.md), or run the
+Linux `.sh` with `sh`. On a Mac, follow the steps beside the download if
+your server offers an older installer. The downloads include their runtime.
+The dashboard also offers curl and npx commands for people who already use Node.js.
 Choose what to share, keep Neb running, and click **OK** to see your device.
 [Neb quickstart](../../docs/neb.md#add-a-device)
 

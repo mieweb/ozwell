@@ -11,7 +11,7 @@ export const downloadTargets = [
   { route: 'linux', platform: 'linux', arch: 'x64', file: 'neb-linux-x64.sh', label: 'Linux x64 (.sh)' },
   { route: 'linux-arm64', platform: 'linux', arch: 'arm64', file: 'neb-linux-arm64.sh', label: 'Linux ARM64 (.sh)' },
 ] as const;
-export type DownloadTarget = typeof downloadTargets[number] & { readonly guidedSetup?: boolean };
+export type DownloadTarget = typeof downloadTargets[number] & { readonly macApp?: 'Ozwell Control' | 'Ozwell Connect' };
 
 export async function installedDownloads(dir?: string): Promise<DownloadTarget[]> {
   if (!dir) return [];
@@ -31,11 +31,12 @@ export async function installedDownloads(dir?: string): Promise<DownloadTarget[]
       installed.push(target);
       continue;
     }
-    // Older release images run Connect Neb from the mounted disk. Only the
-    // Ozwell Connect image supports installation and a separate invitation.
+    // Guided builds keep the invitation separate. Show the name on the
+    // installed image, including previews distributed before the rename.
     const layout = await readFile(join(directory, 'neb-macos-layout.json'), 'utf8');
     try {
-      installed.push({ ...target, guidedSetup: JSON.parse(layout)?.app === 'Ozwell Connect' });
+      const app: unknown = JSON.parse(layout)?.app;
+      installed.push(app === 'Ozwell Control' || app === 'Ozwell Connect' ? { ...target, macApp: app } : target);
     } catch {
       // A malformed layout can't be personalized. Keep the other downloads.
     }
