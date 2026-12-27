@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { posix } from 'node:path';
+import { lstatSync } from 'node:fs';
+import { join, posix } from 'node:path';
 import { configureFsSafeNative, FsSafeError, root, type Root } from '@openclaw/fs-safe';
 import { ApiError } from '../errors.js';
 
@@ -47,6 +48,39 @@ export async function withFiles<T>(config: FileConfig, operation: (files: Root) 
           throw new ApiError('permission_denied', 'path is not accessible within the shared directory');
         throw error;
     }
+  }
+}
+
+/** Windows supports native handle-relative removal only for single entries.
+ * Preflight a bounded tree without following junctions, close the walk, then
+ * let Root revalidate and delete each entry, children before parents. */
+export async function removeTreeByEntry(files: Root, path: string, directory: Awaited<ReturnType<Root['stat']>>): Promise<void> {
+  const paths = [{ path, identity: directory.exactIdentity }];
+  for await (const entry of files.walk(path, {
+    symlinkPolicy: 'include', order: 'filesystem', maxEntries: 99_999, maxDepth: 64,
+    limitBehavior: 'throw', onDirectoryError: 'throw',
+  })) {
+    if (entry.kind !== 'directory' && entry.kind !== 'file')
+      throw new ApiError('permission_denied', 'cannot remove a tree containing links or special files');
+    // Keep a literal leading "~" from being interpreted as the user's home.
+    const child = './' + entry.relativePath;
+    paths.push({ path: child, identity: (await files.stat(child)).exactIdentity });
+  }
+  // The requested directory may have changed between the initial stat and
+  // the first iteration. Reject that change before touching any children.
+  const currentDirectory = (await files.stat(path)).exactIdentity;
+  if (!currentDirectory?.ino || currentDirectory.dev !== directory.exactIdentity?.dev || currentDirectory.ino !== directory.exactIdentity.ino)
+    throw new ApiError('permission_denied', 'directory changed during removal');
+  for (const { path: name, identity } of paths.reverse()) {
+    await files.remove(name, {
+      // Root checks the native handle again after this synchronous assertion.
+      // Refuse same-named replacements made since the tree was enumerated.
+      assertBeforeMutation() {
+        const current = lstatSync(join(files.rootReal, name), { bigint: true });
+        if (!identity?.ino || current.dev !== identity.dev || current.ino !== identity.ino)
+          throw new ApiError('permission_denied', 'entry changed during removal');
+      },
+    });
   }
 }
 

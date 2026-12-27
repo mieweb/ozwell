@@ -12,7 +12,7 @@ import type { AppContext } from '../server.js';
 import { runCommand, type ExecRequest } from '../process/exec.js';
 import { MAX_WAIT_MS, jobsFor, summarize, type JobOffsets, type JobView } from '../process/jobs.js';
 import { loadPty } from '../process/pty.js';
-import { filePath, parseRange, signedUrl, verifySignature, withFiles, type SignMethod } from '../fs/index.js';
+import { filePath, parseRange, removeTreeByEntry, signedUrl, verifySignature, withFiles, type SignMethod } from '../fs/index.js';
 import { deriveKey, generateToken } from '../auth/token.js';
 import { errors, execResult, fsPath, fsStat, jobSummary, jobView, media, ok, prop, record, upload } from './schemas.js';
 import { eventStreams, openSse } from './sse.js';
@@ -375,8 +375,10 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     if (path === '.') throw new ApiError('permission_denied', 'cannot remove the shared directory');
     const recursive = q.recursive === '1' || q.recursive === 'true';
     await withFiles(config, async files => {
-      if (!recursive && (await files.stat(path)).isDirectory) throw new ApiError('invalid_request', 'path is a directory; pass recursive=1 to delete it');
-      await files.remove(path, { recursive });
+      const info = await files.stat(path);
+      if (info.isDirectory && !recursive) throw new ApiError('invalid_request', 'path is a directory; pass recursive=1 to delete it');
+      if (info.isDirectory && process.platform === 'win32') return removeTreeByEntry(files, path, info);
+      await files.remove(path, { recursive: info.isDirectory });
     });
     return { ok: true };
   });

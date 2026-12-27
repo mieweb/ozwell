@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +6,7 @@ import pino from 'pino';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { defaults } from '../../src/config.js';
+import { removeTreeByEntry, withFiles } from '../../src/fs/index.js';
 import { buildServer, type AppContext } from '../../src/server.js';
 import { buildMcp } from '../../src/mcp/server.js';
 import { UnsharedDesktop } from '../../src/neb/unshared-desktop.js';
@@ -133,6 +134,39 @@ describe('file sharing under a non-root directory', () => {
     }
     expect(await readFile(join(outside, 'report'), 'utf8')).toBe('private');
     expect(await readdir(outside)).toEqual(['report']);
+  });
+
+  it('preflights junctions before single-entry deletion and removes nested folders bottom up', async () => {
+    const nested = join(shared, '~', 'nested');
+    await mkdir(nested, { recursive: true });
+    await writeFile(join(nested, 'local'), 'keep');
+    await symlink(outside, join(nested, 'link'), 'junction');
+    const config = { fsRoot: shared };
+    const remove = () => withFiles(config, async files => removeTreeByEntry(files, './~', await files.stat('./~')));
+    await expect(remove()).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(await readFile(join(outside, 'report'), 'utf8')).toBe('private');
+    expect(await readFile(join(nested, 'local'), 'utf8')).toBe('keep');
+    await rm(join(nested, 'link'));
+    await remove();
+    expect(await readdir(shared)).toEqual([]);
+  });
+
+  it('rejects a same-named replacement between enumeration and single-entry deletion', async () => {
+    const path = join(shared, 'folder');
+    await mkdir(path);
+    await writeFile(join(path, 'report'), 'original');
+    await withFiles({ fsRoot: shared }, async files => {
+      const remove = files.remove.bind(files);
+      vi.spyOn(files, 'remove').mockImplementationOnce(async (name, options) => {
+        await rename(path, join(shared, 'old'));
+        await mkdir(path);
+        await writeFile(join(path, 'report'), 'replacement');
+        return remove(name, options);
+      });
+      await expect(removeTreeByEntry(files, 'folder', await files.stat('folder'))).rejects.toMatchObject({ reason: 'permission_denied' });
+    });
+    expect(await readFile(join(path, 'report'), 'utf8')).toBe('replacement');
+    expect(await readFile(join(shared, 'old', 'report'), 'utf8')).toBe('original');
   });
 
   it('lists files, moves into new folders and preserves the destination on checksum failure', async () => {
