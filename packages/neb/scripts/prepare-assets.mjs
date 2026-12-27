@@ -10,7 +10,14 @@ await cp(new URL('../src/web/static/', import.meta.url), new URL('../dist/web/st
 const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url)));
 const notices = ['Third-party notices for Neb', '', 'The browser preview is distributed under the Neb project license.'];
 for (const name of Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).sort()) {
-  const metadata = findPackageJSON(name, import.meta.url);
+  let metadata;
+  try {
+    metadata = findPackageJSON(name, import.meta.url);
+  } catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+  }
+  // npm may omit native optional dependencies when the platform cannot build them.
+  if (!metadata && Object.hasOwn(manifest.optionalDependencies ?? {}, name)) continue;
   if (!metadata) throw Error('Install Neb dependencies before generating notices: ' + name);
   const { version } = JSON.parse(await readFile(metadata));
   const dir = dirname(metadata);
