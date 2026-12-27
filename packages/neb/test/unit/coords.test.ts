@@ -7,7 +7,7 @@ import { WindowManager } from '../../src/x11/windows.js';
 const root = { width: 200, height: 100 };
 const bounds = { x: 10, y: 5, width: 40, height: 20 };
 
-function fixture(window = screenshotWindow(42, { epoch: 3, pid: 100, bounds })) {
+function fixture(window = screenshotWindow(42, { id: '0x2a', epoch: 3, pid: 100, bounds })) {
   const registry = new ScreenshotRegistry();
   const entry = registry.add({
     window, origin: { x: 10, y: 5 }, scale: 1, root, geometryEpoch: 1,
@@ -22,7 +22,7 @@ describe('window screenshot coordinates', () => {
     const windowInfo = vi.fn(async () => ({ ...window }));
     await expect(resolvePoint(point, { ...ctx, windowInfo })).resolves.toEqual({ x: 11, y: 6 });
     expect(windowInfo).toHaveBeenCalledWith(42);
-    for (const change of [{ epoch: 4 }, { pid: 101 }, { bounds: { ...bounds, x: 11 } }]) {
+    for (const change of [{ id: '0x2b' }, { epoch: 4 }, { pid: 101 }, { bounds: { ...bounds, x: 11 } }]) {
       windowInfo.mockResolvedValueOnce({ ...window, ...change });
       await expect(resolvePoint(point, { ...ctx, windowInfo })).rejects.toMatchObject({ reason: 'stale_geometry' });
     }

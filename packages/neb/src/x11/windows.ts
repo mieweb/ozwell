@@ -189,7 +189,7 @@ export class WindowManager extends EventEmitter {
     return { x: t.destX, y: t.destY, width: g.width, height: g.height };
   }
 
-  async screenshotInfo(wid: number): Promise<Pick<WindowInfo, 'epoch' | 'pid' | 'bounds'>> {
+  async screenshotInfo(wid: number): Promise<Pick<WindowInfo, 'id' | 'epoch' | 'pid' | 'bounds'>> {
     // A caller can capture a window directly, before list() has subscribed to its destruction.
     this.watch(wid);
     const epoch = this.epochOf(wid);
@@ -198,7 +198,7 @@ export class WindowManager extends EventEmitter {
       getProperty(this.s, wid, '_NET_WM_PID'),
     ]);
     if (epoch !== this.epochOf(wid)) throw new ApiError('stale_geometry', 'window was replaced during observation');
-    return { epoch, pid: owner?.data && owner.data.length >= 4 ? owner.data.readUInt32LE(0) : null, bounds };
+    return { id: hexId(wid), epoch, pid: owner?.data && owner.data.length >= 4 ? owner.data.readUInt32LE(0) : null, bounds };
   }
 
   private async title(wid: number): Promise<string> {

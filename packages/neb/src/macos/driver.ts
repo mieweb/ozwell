@@ -376,9 +376,12 @@ export class SdkCuaClient implements CuaClient {
   }
 
   async pressElement(pid: number, windowId: bigint, token: string, snapshotId: string): Promise<ActionResult> {
-    if (this.snapshots.get(`${pid}:${windowId}`) !== snapshotId) {
+    const key = `${pid}:${windowId}`;
+    if (!snapshotId || this.snapshots.get(key) !== snapshotId) {
       throw new ApiError('stale_snapshot', 'Refresh the accessibility snapshot for this exact window before acting', { feature: 'a11y' });
     }
+    // A failed reply does not establish whether the click took effect.
+    this.snapshots.delete(key);
     // Tokens are bound to the native snapshot/window/session. Never synthesize a
     // coordinate fallback for a refused or stale accessibility token.
     return this.invoke('a11y', async (driver, sdk) => {

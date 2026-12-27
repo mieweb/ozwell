@@ -5,6 +5,10 @@ import { Desktop } from '../../src/desktop.js';
 import { ApiError } from '../../src/errors.js';
 import type { XSession } from '../../src/x11/connection.js';
 import { XK } from '../../src/x11/keymap.js';
+import * as image from '../../src/image.js';
+import { ocr } from '../../src/ocr.js';
+
+vi.mock('../../src/ocr.js', () => ({ ocr: vi.fn() }));
 
 const desktops: Desktop[] = [];
 afterEach(async () => {
@@ -27,12 +31,15 @@ function fixture(physical = true) {
     events.push(`${names[type - 2]}:${detail}`);
   });
   const pointer = vi.fn((_root, reply) => reply(null, { rootX: 0, rootY: 0 }));
+  const getImage = vi.fn((_format, _root, _x, _y, width, height, _mask, reply) => reply(null, { data: Buffer.alloc(width * height * 4) }));
   const session = Object.assign(new EventEmitter(), {
     root: 1, width: 100, height: 100, allocId: () => 2, atom: async () => 1,
+    geometryEpoch: 1, pixel: { bitsPerPixel: 32, bigEndian: false, redShift: 16, greenShift: 8, blueShift: 0, redMax: 255 },
     display: { min_keycode: 8, max_keycode: 11 },
     ext: { xtest: { FakeInput: fakeInput } },
     X: {
       CreateWindow() {},
+      GetImage: getImage,
       QueryPointer: pointer,
       GetProperty: (...args: any[]) => args.at(-1)(null, { type: 1, data: Buffer.alloc(0) }),
       GetKeyboardMapping: (_min: number, _count: number, reply: (error: null, rows: number[][]) => void) =>
@@ -41,8 +48,51 @@ function fixture(physical = true) {
     sync: async () => {},
   }) as unknown as XSession;
   vi.spyOn(desktop.x, 'require').mockReturnValue(session);
-  return { desktop, check, events, pointer, lock: () => { locked = true; }, unlock: () => { locked = false; } };
+  return { desktop, check, events, pointer, getImage, lock: () => { locked = true; }, unlock: () => { locked = false; } };
 }
+
+describe('X11 screenshot admission', () => {
+  it('blocks a locked physical desktop before capture', async () => {
+    const { desktop, getImage, lock } = fixture();
+    lock();
+    await expect(desktop.screenshot()).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(getImage).not.toHaveBeenCalled();
+  });
+
+  it.each(['encoding', 'OCR'])('discards output and the screenshot handle if a lock occurs during %s', async step => {
+    const { desktop, lock, getImage } = fixture();
+    const add = vi.spyOn(desktop.registry, 'add');
+    if (step === 'OCR') {
+      vi.mocked(ocr).mockImplementationOnce(async () => { lock(); return 'private'; });
+    } else {
+      vi.spyOn(image, 'encodeFrame').mockImplementationOnce(async () => {
+        lock();
+        return { data: Buffer.from('private'), width: 100, height: 100, format: 'png' };
+      });
+    }
+    await expect(desktop.screenshot({ ocr: step === 'OCR' })).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(getImage).toHaveBeenCalledOnce();
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it('does not publish the old frame when the X display changes during OCR', async () => {
+    const { desktop } = fixture();
+    const add = vi.spyOn(desktop.registry, 'add');
+    vi.mocked(ocr).mockImplementationOnce(async () => { desktop.ctl().s.geometryEpoch++; return 'private'; });
+    await expect(desktop.screenshot({ ocr: true })).rejects.toMatchObject({ reason: 'stale_geometry' });
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it('retains virtual-desktop screenshots without a host session guard', async () => {
+    const { desktop, check, lock } = fixture(false);
+    lock();
+    vi.mocked(ocr).mockResolvedValueOnce('virtual desktop');
+    const result = await desktop.screenshot({ ocr: true });
+    expect(result.text).toBe('virtual desktop');
+    expect(desktop.registry.get(result.entry.id)).toBe(result.entry);
+    expect(check).not.toHaveBeenCalled();
+  });
+});
 
 describe('physical X11 input admission', () => {
   it('checks for window ID reuse after a screenshot click leaves the queue', async () => {
@@ -51,11 +101,11 @@ describe('physical X11 input admission', () => {
     const bounds = { x: 0, y: 0, width: 10, height: 10 };
     const size = { width: 10, height: 10 };
     const shot = desktop.registry.add({
-      window: { wid: 42, epoch: 1, pid: null, bounds }, origin: { x: 0, y: 0 }, scale: 1,
+      window: { wid: 42, id: '0x2a', epoch: 1, pid: null, bounds }, origin: { x: 0, y: 0 }, scale: 1,
       root: { width: s.width, height: s.height }, geometryEpoch: s.geometryEpoch, imageSize: size, nativeSize: size,
     });
     let epoch = 1;
-    vi.spyOn(windows, 'screenshotInfo').mockImplementation(async () => ({ epoch, pid: null, bounds }));
+    vi.spyOn(windows, 'screenshotInfo').mockImplementation(async () => ({ id: '0x2a', epoch, pid: null, bounds }));
     const earlier = input.run(async () => { epoch++; });
     const click = desktop.pointerAction({ action: 'click', x: 1, y: 1, screenshot_id: shot.id });
     await earlier;

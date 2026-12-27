@@ -131,7 +131,7 @@ describe('Windows native desktop', () => {
     expect(Number.isSafeInteger(handle)).toBe(true);
     expect((await desktop.ctl().windows.info(handle)).id).toBe(listed[0].id);
     const capture = await desktop.screenshot({ window: listed[0].id });
-    expect(capture.entry).toMatchObject({ nativeSize: { width: 40, height: 20 }, origin: { x: 10, y: 5 }, window: { wid: handle } });
+    expect(capture.entry).toMatchObject({ nativeSize: { width: 40, height: 20 }, origin: { x: 10, y: 5 }, window: { wid: handle, id: listed[0].id } });
     window.bounds.x++;
     await expect(desktop.pointerAction({ action: 'click', x: 1, y: 1, screenshot_id: capture.entry.id })).rejects.toMatchObject({ reason: 'stale_geometry' });
     expect(windowsWindowId(listed[0].id)).toBe(window.windowId);
@@ -355,6 +355,19 @@ describe('Windows UI Automation snapshots', () => {
     });
     await expect(a11y.act(tree.snapshot_id, tree.nodes[1].element_id, 'press')).rejects.toMatchObject({ reason: 'stale_snapshot' });
     expect(client.pressElement).not.toHaveBeenCalled();
+  });
+
+  it('stops UIA enumeration on helper disconnect but skips a single closed window', async () => {
+    const { desktop, client, window } = await fixture();
+    const a11y = new WindowsA11y('auto', log, desktop);
+    client.windowState.mockRejectedValueOnce(new ApiError('target_unavailable', 'window closed', { feature: 'a11y' }));
+    await expect(a11y.tree()).resolves.toMatchObject({ truncated: true, nodes: [] });
+    client.windows.mockResolvedValueOnce([window, { ...window, windowId: 2n }]);
+    const disconnected = new WindowsConnectionError('driver disconnected', 'a11y');
+    client.windowState.mockRejectedValueOnce(disconnected);
+    await expect(a11y.tree()).rejects.toBe(disconnected);
+    expect(client.windowState).toHaveBeenCalledTimes(2);
+    expect(client.start).toHaveBeenCalledTimes(1);
   });
 
   it('normalizes UIA roles and uses exact token, HWND, PID and native snapshot', async () => {

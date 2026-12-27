@@ -4,6 +4,7 @@ import type { AccessibilityBackend } from '../backend.js';
 import type { A11yNode, TreeOptions, FindOptions } from '../a11y/atspi.js';
 import { ApiError, unsupported } from '../errors.js';
 import { WindowsDesktop, windowsWindowId } from './desktop.js';
+import { WindowsConnectionError } from './driver.js';
 
 const ROLES: Record<string, string> = {
   button: 'button', edit: 'text_field', document: 'document', text: 'text', window: 'window',
@@ -51,7 +52,8 @@ export class WindowsA11y implements AccessibilityBackend {
       const snapshot: Snapshot = { id: `win${++this.sequence}`, created: Date.now(), epoch: this.desktop.sessionEpoch, elements: new Map() };
       const nodes: A11yNode[] = [];
       let truncated = false;
-      const windows = options.window ? [await this.desktop.nativeWindow(windowsWindowId(options.window))] : await this.desktop.nativeCall(client => client.windows());
+      const guard = { epoch: snapshot.epoch, stale: 'stale_snapshot' } as const;
+      const windows = options.window ? [await this.desktop.nativeWindow(windowsWindowId(options.window), guard)] : await this.desktop.nativeCall(client => client.windows(), guard);
       for (const window of windows) {
         if (nodes.length >= maxNodes) { truncated = true; break; }
         if (window.pid === undefined) {
@@ -60,9 +62,11 @@ export class WindowsA11y implements AccessibilityBackend {
           continue;
         }
         let state;
-        try { state = await this.desktop.nativeCall(client => client.windowState(window.pid!, window.windowId, { maxElements: maxNodes - nodes.length, maxDepth })); }
+        try { state = await this.desktop.nativeCall(client => client.windowState(window.pid!, window.windowId, { maxElements: maxNodes - nodes.length, maxDepth }), guard); }
         catch (error) {
-          if (!options.window && error instanceof ApiError && error.reason === 'target_unavailable') { truncated = true; continue; }
+          // Skip a vanished window, but never reconnect halfway through a tree.
+          if (!options.window && error instanceof ApiError && !(error instanceof WindowsConnectionError)
+            && error.reason === 'target_unavailable' && error.feature === 'a11y') { truncated = true; continue; }
           throw error;
         }
         if (state.pid !== window.pid || state.windowId !== window.windowId) throw new ApiError('target_unavailable', 'Cua returned UI Automation data for a different window');

@@ -177,9 +177,23 @@ describe('native Cua SDK boundary', () => {
       position: expect.objectContaining({ tag: 'Element', inner: { elementToken: 'snapshot-1:2' } }),
       deliveryMode: 0, button: 0, count: 1,
     });
+    await expect(client.pressElement(123, windowId, 'snapshot-1:2', 'snapshot-1')).rejects.toMatchObject({ reason: 'stale_snapshot' });
     native.getWindowState.mockResolvedValueOnce({ pid: 123, windowId, snapshotId: 'snapshot-2', images: [], elements: [] });
     await client.windowState(123, windowId);
     await expect(client.pressElement(123, windowId, 'snapshot-1:2', 'snapshot-1')).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    expect(native.click).toHaveBeenCalledTimes(1);
+    await client.stop();
+  });
+
+  it('consumes the native snapshot even when an accessibility press fails', async () => {
+    const { client, native } = fixture();
+    await client.start();
+    const hwnd = 9007199254740993n;
+    await client.windowState(123, hwnd);
+    native.click.mockRejectedValueOnce(new Error('Acknowledgement lost'));
+    const press = () => client.pressElement(123, hwnd, 'snapshot-1:2', 'snapshot-1');
+    await expect(press()).rejects.toThrow('Acknowledgement lost');
+    await expect(press()).rejects.toMatchObject({ reason: 'stale_snapshot' });
     expect(native.click).toHaveBeenCalledTimes(1);
     await client.stop();
   });

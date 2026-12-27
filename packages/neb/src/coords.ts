@@ -4,16 +4,16 @@ import type { Bounds, WindowInfo } from './x11/windows.js';
 
 export type Space = 'screen' | 'window' | 'screenshot' | 'normalized';
 
-type WindowObservation = Pick<WindowInfo, 'epoch' | 'pid' | 'bounds'>;
+type WindowObservation = Pick<WindowInfo, 'id' | 'epoch' | 'pid' | 'bounds'>;
 export type ScreenshotWindow = WindowObservation & { wid: number };
 
-/** Keep the backend's internal handle (not necessarily the numeric OS id). */
-export function screenshotWindow(wid: number, { epoch, pid, bounds }: WindowObservation): ScreenshotWindow {
-  return { wid, epoch, pid, bounds: { ...bounds } };
+/** Keep the public window id separate from the backend's numeric lookup handle. */
+export function screenshotWindow(wid: number, { id, epoch, pid, bounds }: WindowObservation): ScreenshotWindow {
+  return { wid, id, epoch, pid, bounds: { ...bounds } };
 }
 
 export function checkScreenshotWindow(captured: ScreenshotWindow, current: WindowObservation) {
-  if (captured.epoch !== current.epoch || captured.pid !== current.pid || !sameBounds(captured.bounds, current.bounds))
+  if (captured.id !== current.id || captured.epoch !== current.epoch || captured.pid !== current.pid || !sameBounds(captured.bounds, current.bounds))
     throw new ApiError('stale_geometry', 'the window was replaced, moved or resized; take a new screenshot');
 }
 

@@ -204,7 +204,9 @@ export class SdkWindowsClient implements WindowsClient {
     });
   }
   pressElement(pid: number, windowId: bigint, token: string, snapshotId: string): Promise<ActionResult> {
-    if (this.snapshots.get(`${pid}:${windowId}`) !== snapshotId) return Promise.reject(new ApiError('stale_snapshot', 'Refresh the accessibility snapshot for this exact window before acting', { feature: 'a11y' }));
+    const key = `${pid}:${windowId}`;
+    if (!snapshotId || this.snapshots.get(key) !== snapshotId) return Promise.reject(new ApiError('stale_snapshot', 'Refresh the accessibility snapshot for this exact window before acting', { feature: 'a11y' }));
+    this.snapshots.delete(key);
     return this.invoke('a11y', async (driver, sdk) => {
       const result = await driver.click({ target: new sdk.ActionTarget.Window({ pid, windowId }), position: new sdk.ClickPosition.Element({ elementToken: token }), deliveryMode: sdk.InputDeliveryMode.Background, button: sdk.ClickButton.Left, count: 1 });
       if (result.error) throw windowsDriverError({ errorCode: result.error.code, message: result.summary ?? result.error.hint ?? 'UIA press refused' }, 'a11y');

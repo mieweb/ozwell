@@ -75,8 +75,11 @@ describe('Windows Cua SDK boundary', () => {
     await client.pressElement(123, hwnd, 'exact-token', 'native1');
     expect(native.click).toHaveBeenCalledWith({ target: expect.objectContaining({ tag: 'Window', inner: { pid: 123, windowId: hwnd } }), position: expect.objectContaining({ tag: 'Element', inner: { elementToken: 'exact-token' } }), deliveryMode: 0, button: 0, count: 1 });
     await expect(client.pressElement(123, hwnd, 'exact-token', 'wrong-snapshot')).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    await expect(client.pressElement(123, hwnd, 'exact-token', 'native1')).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    await client.windowState(123, hwnd);
     native.click.mockRejectedValueOnce({ tag: 'Tool', inner: { errorCode: 'background_uipi_blocked', message: 'Higher integrity target refused' } });
     await expect(client.pressElement(123, hwnd, 'exact-token', 'native1')).rejects.toMatchObject({ reason: 'permission_denied' });
+    await expect(client.pressElement(123, hwnd, 'exact-token', 'native1')).rejects.toMatchObject({ reason: 'stale_snapshot' });
     expect(native.click).toHaveBeenCalledTimes(2);
     await client.stop();
   });
