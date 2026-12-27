@@ -38,6 +38,7 @@
     "@fastify/websocket": "^11.3.4",
     "@jellybrick/dbus-next": "0.11.4",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@openclaw/fs-safe": "0.32.0",
     "@prometheus-io/client": "^0.16.1",
     "fastify": "^5.12.7",
     "pino": "^10.4.0",

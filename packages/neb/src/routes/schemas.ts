@@ -155,7 +155,7 @@ export const a11yNode = obj('An accessible element', {
   app: prop('string', 'Owning application name'),
 }, { required: ['element_id', 'parent_id', 'depth', 'role', 'native_role', 'name', 'value', 'description', 'bounds', 'states', 'actions'] });
 
-export const fsPath = prop('string', 'Absolute path (confined to the configured filesystem root)');
+export const fsPath = prop('string', 'Path within the shared directory. A leading slash names the same shared root.');
 
 const fsEntryProps = {
   path: prop('string', 'Absolute path'),

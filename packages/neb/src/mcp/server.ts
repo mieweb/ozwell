@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, stat, writeFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -9,7 +8,7 @@ import type { AppContext } from '../server.js';
 import { ApiError, toApiError } from '../errors.js';
 import type { Principal } from '../presence/index.js';
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS, jobsFor, present } from '../process/jobs.js';
-import { safePath } from '../fs/index.js';
+import { filePath, withFiles } from '../fs/index.js';
 import { m } from '../metrics.js';
 import { traceIdsOf } from '../trace-context.js';
 import { tracer } from '../tracing.js';
@@ -230,19 +229,16 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
       description: 'Read a text file (up to 1 MiB).',
       inputSchema: { path: z.string() },
     }, async (a) => wrap(async () => {
-      const p = safePath(config.fsRoot, a.path);
-      const st = await stat(p);
-      if (st.size > 1 << 20) throw new ApiError('limit_exceeded', 'file larger than 1 MiB; use the HTTP fs API');
-      return text(await readFile(p, 'utf8'));
+      const path = filePath(a.path);
+      return text(await withFiles(config, files => files.readText(path, { maxBytes: 1 << 20 })));
     }));
     mcp.registerTool('write_file', {
       description: 'Write a text file (creates parent directories).',
       inputSchema: { path: z.string(), content: z.string() },
     }, async (a) => wrap(async () => {
-      const p = safePath(config.fsRoot, a.path);
-      await mkdir(dirname(p), { recursive: true });
-      await writeFile(p, a.content);
-      return text({ ok: true, path: p, bytes: Buffer.byteLength(a.content) });
+      const path = filePath(a.path);
+      await withFiles(config, files => files.write(path, a.content));
+      return text({ ok: true, path: join(config.fsRoot, path), bytes: Buffer.byteLength(a.content) });
     }));
 
   }

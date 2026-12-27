@@ -1,15 +1,53 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { isAbsolute, normalize, resolve, sep } from 'node:path';
+import { posix } from 'node:path';
+import { configureFsSafeNative, FsSafeError, root, type Root } from '@openclaw/fs-safe';
 import { ApiError } from '../errors.js';
 
-/** Resolve a user path inside `root`, rejecting traversal outside it. */
-export function safePath(root: string, p: string | undefined): string {
-  if (typeof p !== 'string' || p.length === 0) throw new ApiError('invalid_request', 'path is required');
-  if (p.includes('\0')) throw new ApiError('invalid_request', 'path contains NUL');
-  const base = resolve(root);
-  const full = isAbsolute(p) ? resolve(base, '.' + sep + normalize(p)) : resolve(base, p);
-  if (base !== sep && full !== base && !full.startsWith(base + sep)) throw new ApiError('permission_denied', 'path escapes the filesystem root');
-  return full;
+// Require descriptor-relative mutations on the supported native platforms.
+// Never downgrade to a pathname-only write if the platform binding is missing.
+configureFsSafeNative({ mode: 'require' });
+
+type FileConfig = { fsRoot: string };
+const roots = new WeakMap<FileConfig, Promise<Root>>();
+
+/** An API path always names an entry relative to the owner's directory. */
+export function filePath(input: string | undefined): string {
+  if (!input || typeof input !== 'string' || input.includes('\0')) throw new ApiError('invalid_request', 'a valid path is required');
+  const path = process.platform === 'win32' ? input.replaceAll('\\', '/') : input;
+  if (path.split('/').includes('..') || (process.platform === 'win32' && (path.includes(':') || path.startsWith('//'))))
+    throw new ApiError('permission_denied', 'path escapes the filesystem root');
+  const name = posix.normalize(path.replace(/^\/+/, '')).replace(/\/$/, '');
+  // A literal "~" directory is a file name, never the host user's home.
+  return name === '~' || name.startsWith('~/') ? './' + name : name;
+}
+
+/** Keep the same root identity for the lifetime of this server, across HTTP and MCP. */
+export async function withFiles<T>(config: FileConfig, operation: (files: Root) => Promise<T>): Promise<T> {
+  let files = roots.get(config);
+  if (!files) {
+    files = root(config.fsRoot, { symlinks: 'reject', mutationSymlinks: 'reject' }).catch(error => {
+      // An initial lookup can fail while a shared volume is still mounting.
+      roots.delete(config);
+      throw error;
+    });
+    roots.set(config, files);
+  }
+  try {
+    return await operation(await files);
+  } catch (error) {
+    if (!(error instanceof FsSafeError)) throw error;
+    switch (error.code) {
+      case 'not-found': throw new ApiError('path_not_found', 'file or directory not found');
+      case 'not-file': case 'not-empty': case 'already-exists': throw new ApiError('invalid_request', error.message);
+      case 'too-large': throw new ApiError('limit_exceeded', 'file exceeds the permitted size');
+      case 'helper-unavailable': case 'unsupported-platform':
+        throw new ApiError('feature_unsupported', 'File sharing requires the native filesystem binding for this platform');
+      default:
+        if (error.category === 'policy' || error.code === 'permission-denied' || error.code === 'path-mismatch')
+          throw new ApiError('permission_denied', 'path is not accessible within the shared directory');
+        throw error;
+    }
+  }
 }
 
 export type SignMethod = 'GET' | 'PUT';

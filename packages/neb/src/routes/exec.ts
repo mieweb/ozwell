@@ -1,16 +1,18 @@
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, readdir, rename, rm, stat, lstat } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { dirname } from 'node:path';
+import { join, posix } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
+import { FsSafeError, type Root } from '@openclaw/fs-safe';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError } from '../errors.js';
 import type { AppContext } from '../server.js';
 import { runCommand, type ExecRequest } from '../process/exec.js';
 import { MAX_WAIT_MS, jobsFor, summarize, type JobOffsets, type JobView } from '../process/jobs.js';
 import { loadPty } from '../process/pty.js';
-import { parseRange, safePath, signedUrl, verifySignature, type SignMethod } from '../fs/index.js';
+import { filePath, parseRange, signedUrl, verifySignature, withFiles, type SignMethod } from '../fs/index.js';
 import { deriveKey, generateToken } from '../auth/token.js';
 import { errors, execResult, fsPath, fsStat, jobSummary, jobView, media, ok, prop, record, upload } from './schemas.js';
 import { eventStreams, openSse } from './sse.js';
@@ -18,31 +20,27 @@ import { hasAsset } from '../neb/assets.js';
 
 const MAX_UPLOAD = 2 * 1024 * 1024 * 1024;
 
-export async function statEntry(path: string) {
-  const st = await lstat(path);
-  const type = st.isDirectory() ? 'directory' : st.isFile() ? 'file' : st.isSymbolicLink() ? 'symlink' : 'other';
-  return { path, type, size: st.size, mode: (st.mode & 0o7777).toString(8), mtime: st.mtime.toISOString() };
+function statEntry(path: string, st: Awaited<ReturnType<Root['stat']>>) {
+  const type = st.isSymbolicLink ? 'symlink' : st.isDirectory ? 'directory' : st.isFile ? 'file' : 'other';
+  return { path, type, size: st.size, mode: (st.mode & 0o7777).toString(8), mtime: new Date(st.mtimeMs).toISOString() };
 }
 
-export async function sendFile(req: FastifyRequest, reply: FastifyReply, path: string) {
-  let st;
-  try { st = await stat(path); } catch (e) { throw (e as any).code === 'ENOENT' ? new ApiError('path_not_found', `no such file: ${path}`) : e; }
-  if (!st.isFile()) throw new ApiError('invalid_request', 'not a regular file');
-  const range = parseRange(req.headers.range, st.size);
-  reply.header('accept-ranges', 'bytes').header('content-type', 'application/octet-stream').header('last-modified', st.mtime.toUTCString());
-  if (range === 'invalid') return reply.code(416).header('content-range', `bytes */${st.size}`).send(new ApiError('invalid_request', 'range not satisfiable').toBody());
-  if (range) {
-    reply.code(206).header('content-range', `bytes ${range.start}-${range.end}/${st.size}`).header('content-length', range.end - range.start + 1);
-    return reply.send(createReadStream(path, { start: range.start, end: range.end }));
+async function sendFile(req: FastifyRequest, reply: FastifyReply, files: Root, path: string) {
+  // Stream from the very handle that passed admission, including for ranges.
+  const { handle, stat } = await files.open(path);
+  const range = parseRange(req.headers.range, stat.size);
+  reply.header('accept-ranges', 'bytes').header('last-modified', stat.mtime.toUTCString());
+  if (range === 'invalid') {
+    await handle.close();
+    return reply.code(416).header('content-range', `bytes */${stat.size}`).send(new ApiError('invalid_request', 'range not satisfiable').toBody());
   }
-  reply.header('content-length', st.size);
-  return reply.send(createReadStream(path));
+  if (range) reply.code(206).header('content-range', `bytes ${range.start}-${range.end}/${stat.size}`);
+  reply.header('content-type', 'application/octet-stream').header('content-length', range ? range.end - range.start + 1 : stat.size);
+  return reply.send(handle.createReadStream(range ?? {}));
 }
 
-/** Stream a request body to `path` atomically, verifying sha256 when given. */
-export async function receiveFile(body: unknown, raw: Readable, path: string, sha256?: string) {
-  await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.ozwell-upload-${generateToken().slice(0, 8)}`;
+/** Stage untrusted streams privately. Only publish verified bytes through the retained root. */
+async function receiveFile(body: unknown, raw: Readable, files: Root, path: string, sha256?: string) {
   const hash = createHash('sha256');
   let size = 0;
   const src: Readable = body instanceof Readable ? body : Buffer.isBuffer(body) ? Readable.from([body]) : typeof body === 'string' ? Readable.from([Buffer.from(body)]) : body && typeof body === 'object' ? Readable.from([Buffer.from(JSON.stringify(body))]) : raw;
@@ -54,25 +52,27 @@ export async function receiveFile(body: unknown, raw: Readable, path: string, sh
       cb(null, chunk);
     },
   });
+  const staging = await mkdtemp(join(tmpdir(), 'neb-upload-'));
+  const tmp = join(staging, 'data');
   try {
-    await pipeline(src, meter, createWriteStream(tmp, { mode: 0o644 }));
+    await pipeline(src, meter, createWriteStream(tmp, { mode: 0o600, flags: 'wx' }));
     const digest = hash.digest('hex');
     if (sha256 && sha256.toLowerCase() !== digest) throw new ApiError('checksum_mismatch', `sha256 mismatch: expected ${sha256}, got ${digest}`);
-    await rename(tmp, path);
-    return { path, size, sha256: digest };
-  } catch (e) {
-    await rm(tmp, { force: true });
-    throw e;
+    await files.copyIn(path, tmp, { maxBytes: MAX_UPLOAD, sourceHardlinks: 'reject' });
+    return { path: join(files.rootDir, path), size, sha256: digest };
+  } finally {
+    await rm(staging, { recursive: true, force: true });
   }
 }
 
 export default async function execRoutes(app: FastifyInstance, ctx: AppContext) {
   const { config, desktop } = ctx;
-  const signKey = deriveKey(ctx.token ?? 'auth-disabled:' + generateToken(), 'files');
+  // Old grants used absolute host paths. Never reinterpret them (or a grant
+  // issued for another sharing root) in the root-relative namespace.
+  const signKey = deriveKey(ctx.token ?? 'auth-disabled:' + generateToken(), 'files-v2:' + config.fsRoot);
   const gate = async () => {
     if (!config.exec) throw new ApiError('permission_denied', 'process and filesystem APIs are disabled (OZWELL_COMPUTER_EXEC=false)');
   };
-  const root = config.fsRoot;
   const display = desktop.kind === 'x11' && hasAsset(config, 'desktop') ? desktop.displayName : undefined;
   const jobs = jobsFor(config, desktop);
 
@@ -315,15 +315,16 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
       response: { 200: fsStat, ...errors },
     },
   }, async (req) => {
-    const path = safePath(root, (req.query as any).path);
-    const info = await statEntry(path);
-    if (info.type !== 'directory') return info;
-    const names = await readdir(path);
-    const entries = [];
-    for (const n of names.sort()) {
-      try { entries.push({ name: n, ...(await statEntry(`${path === '/' ? '' : path}/${n}`)) }); } catch { /* raced */ }
-    }
-    return { ...info, entries };
+    const path = filePath((req.query as any).path);
+    return withFiles(config, async files => {
+      const info = statEntry(join(files.rootDir, path), await files.stat(path));
+      if (info.type !== 'directory') return info;
+      const entries = [];
+      for await (const entry of files.entries(path, { order: 'sorted', symlinks: 'reject' })) {
+        entries.push({ name: entry.name, ...statEntry(join(info.path, entry.name), entry) });
+      }
+      return { ...info, entries };
+    });
   });
 
   app.get('/api/v1/fs/content', {
@@ -338,7 +339,7 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
       },
     },
   }, async (req, reply) =>
-    sendFile(req, reply, safePath(root, (req.query as any).path)));
+    withFiles(config, files => sendFile(req, reply, files, filePath((req.query as any).path))));
 
   app.put('/api/v1/fs/content', {
     preHandler: gate, bodyLimit: MAX_UPLOAD,
@@ -358,7 +359,7 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     },
   }, async (req) => {
     const q = req.query as any;
-    return receiveFile(req.body, req.raw, safePath(root, q.path), q.sha256);
+    return withFiles(config, files => receiveFile(req.body, req.raw, files, filePath(q.path), q.sha256));
   });
 
   app.delete('/api/v1/fs', {
@@ -370,10 +371,13 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     },
   }, async (req) => {
     const q = req.query as any;
-    const path = safePath(root, q.path);
+    const path = filePath(q.path);
+    if (path === '.') throw new ApiError('permission_denied', 'cannot remove the shared directory');
     const recursive = q.recursive === '1' || q.recursive === 'true';
-    if ((await lstat(path)).isDirectory() && !recursive) throw new ApiError('invalid_request', 'path is a directory; pass recursive=1 to delete it');
-    await rm(path, { recursive });
+    await withFiles(config, async files => {
+      if (!recursive && (await files.stat(path)).isDirectory) throw new ApiError('invalid_request', 'path is a directory; pass recursive=1 to delete it');
+      await files.remove(path, { recursive });
+    });
     return { ok: true };
   });
 
@@ -386,9 +390,12 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     },
   }, async (req) => {
     const b = req.body as { from: string; to: string };
-    const to = safePath(root, b.to);
-    await mkdir(dirname(to), { recursive: true });
-    await rename(safePath(root, b.from), to);
+    const from = filePath(b.from), to = filePath(b.to);
+    if (from === '.' || to === '.') throw new ApiError('permission_denied', 'cannot move or replace the shared directory');
+    await withFiles(config, async files => {
+      if (posix.dirname(to) !== '.') await files.mkdir(posix.dirname(to));
+      await files.move(from, to, { overwrite: true });
+    });
     return { ok: true };
   });
 
@@ -400,7 +407,7 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
       response: { 200: ok, ...errors },
     },
   }, async (req) => {
-    await mkdir(safePath(root, (req.body as any).path), { recursive: true });
+    await withFiles(config, files => files.mkdir(filePath((req.body as any).path)));
     return { ok: true };
   });
 
@@ -428,23 +435,29 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     },
   }, async (req) => {
     const b = req.body as { path: string; method?: SignMethod; ttl_s?: number };
-    const path = safePath(root, b.path);
-    return { ...signedUrl(signKey, b.method ?? 'GET', path, b.ttl_s ?? 3600), method: b.method ?? 'GET' };
+    const path = filePath(b.path);
+    // Missing destinations are valid for uploads. Every redemption rechecks the path.
+    await withFiles(config, async files => {
+      try { await files.stat(path); } catch (error) {
+        if (!(error instanceof FsSafeError && error.code === 'not-found')) throw error;
+      }
+    });
+    const method = b.method ?? 'GET';
+    return { ...signedUrl(signKey, method, posix.join('/', path), b.ttl_s ?? 3600), method };
   });
 
   const filesHandler = async (req: FastifyRequest, reply: FastifyReply) => {
     await gate();
     const method: SignMethod = req.method === 'PUT' ? 'PUT' : 'GET';
-    const wildcard = (req.params as any)['*'] as string;
-    let path: string;
-    try { path = '/' + wildcard.split('/').map(decodeURIComponent).join('/'); } catch { throw new ApiError('invalid_request', 'bad path'); }
+    // Fastify already decoded the wildcard. A second decode changes literal percent escapes.
+    const path = '/' + (req.params as { '*': string })['*'];
     const q = req.query as any;
     if (!verifySignature(signKey, method, path, Number(q.exp), q.sig)) {
       return reply.code(403).send(new ApiError('permission_denied', 'invalid or expired signature').toBody());
     }
-    const full = safePath(root, path);
-    if (method === 'PUT') return receiveFile(req.body, req.raw, full, q.sha256);
-    return sendFile(req, reply, full);
+    const relative = filePath(path);
+    if (method === 'PUT') return withFiles(config, files => receiveFile(req.body, req.raw, files, relative, q.sha256));
+    return withFiles(config, files => sendFile(req, reply, files, relative));
   };
   app.get('/files/*', { schema: { hide: true } }, filesHandler);
   app.put('/files/*', { bodyLimit: MAX_UPLOAD, schema: { hide: true } }, filesHandler);

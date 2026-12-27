@@ -20,6 +20,10 @@ jobs:
       - run: npm run typecheck --workspace @mieweb/neb
       - if: runner.os == 'Linux'
         run: npm test --workspace @mieweb/neb
+      - name: Exercise native file sharing on macOS and Windows
+        if: runner.os != 'Linux'
+        working-directory: packages/neb
+        run: npm exec --offline -- vitest run test/unit/shared-files.test.ts
       - run: npm ci --prefix packages/orchestrator --workspaces=false
       - run: npm --prefix packages/orchestrator run build
       - run: npm --prefix packages/orchestrator run typecheck

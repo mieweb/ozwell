@@ -93,9 +93,14 @@ custom policy. `--share` and `--fs-root` belong to `configure`; Neb rejects runt
 `--exec`/`--no-exec` and runtime `--fs-root` in favor of the saved policy. These
 local choices do not issue remote orchestrator grants.
 
-File APIs default to the owner's home when no file root has been selected. The
-asset choices control API exposure, not OS isolation. An enabled shell has the
-account's authority and can access other files or applications beyond the file
+File APIs default to the owner's home when no file root has been selected.
+Choose an existing directory. HTTP and MCP use paths relative to that directory,
+with or without a leading slash. File operations reject symlinks and directory
+junctions. On macOS and Linux, newly uploaded files default to owner-only access
+(`0600`). Keep npm's optional platform packages installed for native file access.
+After upgrading or changing the shared directory, issue new signed file URLs.
+
+An enabled shell has the account's authority and can access other files or applications beyond the file
 and desktop APIs. It can also launch programs independently of the native
 app-launch/open routes, which are unsupported on macOS and Windows.
 
@@ -113,10 +118,11 @@ endpoint and token private: desktop input operates real applications with their
 existing access. Use a different port for each concurrently running daemon;
 listening ports are machine-wide.
 
-Browser cookies are shared across ports on the same hostname. When viewing Neb
-and the virtual computer service together, use `127.0.0.1` for Neb and `localhost`
-for the container, or separate browser profiles, to avoid replacing their login
-cookies.
+Neb uses the `ozwell_neb_token` cookie and the virtual computer service uses
+`ozwell_computer_token`, so the two viewers can stay signed in on the same host.
+After upgrading Neb, reopen its startup access URL to sign in again. Browsers
+still send both cookies to every port on that hostname. Use separate hostnames
+or browser profiles to isolate credentials or to run multiple Neb viewers.
 
 | State | Default path |
 |---|---|
