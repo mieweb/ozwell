@@ -364,7 +364,10 @@ async function update(deps: AdminDeps, args: string[]): Promise<number> {
   return results.some((r) => r.outcome === 'in use') ? 3 : 0;
 }
 
-const COMMANDS: Record<string, (deps: AdminDeps, args: string[]) => Promise<number>> = { list, create, delete: remove, update };
+const COMMANDS = new Map<string, (deps: AdminDeps, args: string[]) => Promise<number>>([
+  ['list', list], ['create', create], ['delete', remove], ['update', update],
+]);
+const unknownCommand = (name: string) => `unknown command ${name}\n${USAGE}`;
 
 /** Run one admin command; returns the exit code. */
 export async function runAdmin(argv: string[], deps: AdminDeps): Promise<number> {
@@ -373,8 +376,8 @@ export async function runAdmin(argv: string[], deps: AdminDeps): Promise<number>
     (command ? deps.out : deps.err)(USAGE);
     return command ? 0 : 2;
   }
-  const fn = COMMANDS[command];
-  if (!fn) { deps.err(`unknown command ${command}\n${USAGE}`); return 2; }
+  const fn = COMMANDS.get(command);
+  if (!fn) { deps.err(unknownCommand(command)); return 2; }
   return tracer.startActiveSpan(`admin ${command}`, { attributes: { 'ozwell.provider': deps.provider.scheme } }, async (span) => {
     try {
       const code = await fn(deps, args);
@@ -411,6 +414,11 @@ export async function main(argv = process.argv.slice(2)) {
   const { argv: args, operator: flag } = parsed;
   if (['help', '--help', '-h'].includes(args[0])) {
     console.log(USAGE);
+    return;
+  }
+  if (args[0] && !COMMANDS.has(args[0])) {
+    console.error(unknownCommand(args[0]));
+    process.exitCode = 2;
     return;
   }
   const { createInterface } = await import('node:readline/promises');

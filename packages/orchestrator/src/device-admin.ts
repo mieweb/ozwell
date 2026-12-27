@@ -71,7 +71,7 @@ export async function deviceAdmin(argv: string[], output: (text: string) => void
   }
   if (localOptions.some(name => options[name] !== undefined)) throw new Error('--database, --issuer and --subject require link-oidc');
   const methods: Record<string, string> = { enroll: 'POST', list: 'GET', status: 'GET', acquire: 'POST', renew: 'POST', call: 'POST', release: 'POST', revoke: 'DELETE' };
-  if (!command || !methods[command]) throw new Error('Choose a command; use --help');
+  if (!command || !Object.hasOwn(methods, command)) throw new Error('Choose a command; use --help');
   const expected = command === 'call' ? 3 : ['enroll', 'list'].includes(command) ? 1 : 2;
   if (positional.length !== expected) throw new Error(`Unexpected command arguments for ${command}; use --help`);
   const envFile = options['env-file'];

@@ -84,6 +84,13 @@ describe('bin/admin', () => {
     expect(r.stderr).not.toMatch(/\.env/);
   });
 
+  it('rejects an unsupported command before loading the provider', () => {
+    const r = run(['--operator', 'alice', 'constructor'], { PROVIDER_URI: '' });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('unknown command constructor');
+    expect(r.stderr).not.toContain('PROVIDER_URI');
+  });
+
   it('shows help after a leading operator flag without a configured provider', () => {
     const r = run(['--operator', 'alice', '--help'], { PROVIDER_URI: '' });
     expect(r.status).toBe(0);

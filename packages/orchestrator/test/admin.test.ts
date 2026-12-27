@@ -137,6 +137,13 @@ function harness(provider: Provider, over: Partial<AdminDeps> = {}) {
 // ---- tests
 
 describe('admin CLI: arguments and exit codes', () => {
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])('rejects inherited name %s as an unknown command', async command => {
+    const h = harness(memoryProvider().p);
+    expect(await h.run(command)).toBe(2);
+    expect(h.err[0]).toContain(`unknown command ${command}`);
+    expect(h.audit).toEqual([]);
+  });
+
   it('usage errors exit 2', async () => {
     const h = harness(memoryProvider().p);
     expect(await h.run()).toBe(2);

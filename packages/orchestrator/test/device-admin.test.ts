@@ -30,6 +30,15 @@ describe('device-admin private output files', () => {
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   });
 
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])('rejects inherited command %s before reading credentials', async command => {
+    const request = vi.fn();
+    vi.stubGlobal('fetch', request);
+    const argv = ['--token-file', join(dir, 'missing'), '--user', 'owner', command, 'device'];
+    await expect(deviceAdmin(argv, output)).rejects.toThrow('Choose a command');
+    expect(request).not.toHaveBeenCalled();
+    expect(output).not.toHaveBeenCalled();
+  });
+
   it('overwrites a readable file without exposing the credential to readers holding the old inode', async () => {
     await writeFile(destination, 'public contents');
     await chmod(destination, 0o644);
