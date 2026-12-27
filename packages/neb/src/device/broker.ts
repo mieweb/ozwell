@@ -165,14 +165,20 @@ export class DeviceBroker {
     if (request.action === 'acquire') {
       this.requireSharedDesktop();
       if (this.uncertain) throw new ApiError('permission_denied', 'Previous desktop work has unknown completion; operator reconciliation is required');
+      const generation = this.fence;
       await this.desktopAvailable();
       this.requireSharedDesktop();
+      // A disconnect or intervening grant invalidates this probe even if the
+      // desktop is free again by the time it completes.
+      if (this.fence !== generation) throw new ApiError('permission_denied', 'Desktop lease generation changed during acquisition');
       if (this.uncertain) throw new ApiError('permission_denied', 'Previous desktop work has unknown completion; operator reconciliation is required');
       if (this.current() || this.pending.size || this.localOperations) throw new ApiError('permission_denied', 'Desktop is already reserved');
       const ttl = this.ttl(request.ttl_ms);
-      this.lease = { id: randomUUID(), owner: request.caller_id, fence: ++this.fence, expires_at: Date.now() + ttl };
+      const lease = { id: randomUUID(), owner: request.caller_id, fence: ++this.fence, expires_at: Date.now() + ttl };
+      this.lease = lease;
       await this.persist();
-      return this.current();
+      // The grant can also be revoked while its fence is being written.
+      return this.verify(request.caller_id, lease.id, lease.fence);
     }
     if (request.action === 'renew') {
       this.requireSharedDesktop();

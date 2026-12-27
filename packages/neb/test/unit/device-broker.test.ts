@@ -22,6 +22,54 @@ async function fixture(available = async () => {}, shell = true, files = shell, 
 }
 
 describe('local device resource broker', () => {
+  it('rejects an old acquisition after disconnect during the availability probe', async () => {
+    let resume!: () => void;
+    const available = vi.fn(async () => {}).mockImplementationOnce(() => new Promise<void>(resolve => { resume = resolve; }));
+    const f = await fixture(available);
+    const pending = f.acquire('old', 'same-request');
+    expect(available).toHaveBeenCalledOnce();
+    await f.broker.disconnect();
+    const ledger = await readFile(f.path, 'utf8');
+    resume();
+    await expect(pending).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(f.broker.current()).toBeNull();
+    expect(await readFile(f.path, 'utf8')).toBe(ledger);
+    const next = await f.acquire('new', 'same-request');
+    expect(next.owner).toBe('new');
+    expect(next.fence).toBe(JSON.parse(ledger).fence + 1);
+  });
+
+  it('never returns a replacement lease to an acquisition still committing its fence', async () => {
+    const f = await fixture();
+    const pending = f.acquire('old');
+    // The fixture's immediate probe has resolved, but the filesystem write is still pending.
+    await Promise.resolve();
+    expect(f.broker.current()?.owner).toBe('old');
+    const disconnected = f.broker.disconnect();
+    const replacement = f.acquire('new');
+    await expect(pending).rejects.toMatchObject({ reason: 'permission_denied' });
+    await disconnected;
+    const next = await replacement;
+    expect(next.owner).toBe('new');
+    expect(f.broker.current()).toEqual(next);
+  });
+
+  it('keeps a replacement lease when an old renewal finishes probing', async () => {
+    const available = vi.fn(async () => {});
+    const f = await fixture(available);
+    const old = await f.acquire('caller');
+    let resume!: () => void;
+    available.mockImplementationOnce(() => new Promise<void>(resolve => { resume = resolve; }));
+    const pending = f.broker.handle({
+      type: 'request', id: 'renew', action: 'renew', caller_id: old.owner, lease_id: old.id, fence: old.fence, ttl_ms: 60_000,
+    }, f.execute);
+    await f.broker.disconnect();
+    const next = await f.acquire('caller');
+    resume();
+    await expect(pending).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(f.broker.current()).toEqual(next);
+  });
+
   it('serializes competing callers and rejects stale owners after handoff', async () => {
     const f = await fixture();
     const results = await Promise.allSettled([f.acquire('a'), f.acquire('b')]);
