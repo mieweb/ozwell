@@ -21,5 +21,8 @@ jobs:
           test "$GITHUB_REF" = "refs/tags/v$version"
           git merge-base --is-ancestor HEAD origin/main
       - run: npm ci
-      - run: npm test
-      - run: npm publish --access public --provenance
+      - run: npm run build --workspace @mieweb/neb
+      - name: Check the pinned Neb release is available
+        run: npm view "@mieweb/neb@$(node -p 'require("./package.json").dependencies["@mieweb/neb"]')" version
+      - run: npm test --workspaces=false
+      - run: npm publish --workspaces=false --access public --provenance

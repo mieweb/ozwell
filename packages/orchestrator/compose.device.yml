@@ -1,0 +1,28 @@
+# Single-process local-testing pilot. No provisioning provider or external services.
+# Set ORCHESTRATOR_TOKEN in .env before starting; persist the entire SQLite directory.
+name: ozwell-device-pilot
+services:
+  orchestrator:
+    build:
+      context: ../..
+      dockerfile: packages/orchestrator/Dockerfile
+    environment:
+      ORCHESTRATOR_DEVICE_MODE: "true"
+      ORCHESTRATOR_TOKEN: ${ORCHESTRATOR_TOKEN:?set ORCHESTRATOR_TOKEN}
+      ORCHESTRATOR_HOST: 0.0.0.0
+      ORCHESTRATOR_PORT: 8080
+      ORCHESTRATOR_PUBLIC_URL: ${ORCHESTRATOR_PUBLIC_URL:-http://127.0.0.1:${ORCHESTRATOR_PUBLISH_PORT:-8080}}
+      ORCHESTRATOR_OIDC_ISSUER:
+      ORCHESTRATOR_OIDC_CLIENT_ID:
+      ORCHESTRATOR_OIDC_CLIENT_SECRET:
+      ORCHESTRATOR_OIDC_CLIENT_SECRET_FILE:
+      ORCHESTRATOR_OIDC_TOKEN_ENDPOINT_AUTH_METHOD:
+      ORCHESTRATOR_OIDC_ID_TOKEN_SIGNED_RESPONSE_ALG:
+      ORCHESTRATOR_BROWSER_SESSION_COOKIE:
+      ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE:
+    ports: ["127.0.0.1:${ORCHESTRATOR_PUBLISH_PORT:-8080}:8080"]
+    volumes: [device-state:/var/lib/ozwell-orchestrator]
+    init: true
+    stop_grace_period: 30s
+volumes:
+  device-state:

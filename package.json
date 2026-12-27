@@ -1,6 +1,6 @@
 {
   "name": "ozwell",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Register Ozwell agents, run workers, and share devices with Neb.",
   "type": "module",
   "bin": {
@@ -15,7 +15,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test test/*.test.mjs"
   },
   "license": "MIT",
   "repository": {
@@ -29,5 +29,16 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "dependencies": {
+    "@mieweb/neb": "0.2.0"
+  },
+  "workspaces": [
+    "packages/neb"
+  ],
+  "allowScripts": {
+    "esbuild": true,
+    "node-pty": true,
+    "fsevents": false
   }
 }

@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-
-const moduleUrl = new URL('../src/neb.mjs', import.meta.url).href;
-const invoke = `import { runNeb } from ${JSON.stringify(moduleUrl)}; await runNeb(process.argv.slice(1));`;
 
 async function isolated(t) {
   const root = await mkdtemp(join(tmpdir(), 'ozwell-neb-test-'));
@@ -16,48 +12,27 @@ async function isolated(t) {
   return root;
 }
 
-test('cached Neb receives original arguments and owns the process exit code', async (t) => {
-  const cache = await isolated(t);
-  const target = `0.1.2-${process.platform}-${process.arch}-abi${process.versions.modules}`;
-  const cli = join(cache, 'ozwell', 'neb', target, 'node_modules', 'ozwell', 'dist', 'neb', 'cli.js');
-  await mkdir(dirname(cli), { recursive: true });
-  await writeFile(cli, "console.log(JSON.stringify(process.argv.slice(2))); process.exitCode = 17;");
-  const args = ['configure', '--sharing-file', 'file with spaces.json'];
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', invoke, '--', ...args], {
-    encoding: 'utf8',
-    env: { ...process.env, XDG_CACHE_HOME: cache },
-  });
+test('the installed runtime receives original arguments and owns the process exit code', async t => {
+  const fixture = await startupFixture(t, 17);
+  const argv = ['configure', '--sharing-file', 'file with spaces.json'];
+  const result = fixture.run(['neb', ...argv]);
   assert.equal(result.status, 17, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), args);
-});
-
-test('rejects an unexpected runtime tarball and removes its incomplete installation', async (t) => {
-  const root = await isolated(t);
-  const npmCli = join(root, 'npm-cli.js');
-  await writeFile(npmCli, "require('node:fs').writeFileSync('ozwell-0.1.2.tgz', 'invalid release');");
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', invoke], {
-    encoding: 'utf8',
-    env: { ...process.env, npm_execpath: npmCli, XDG_CACHE_HOME: root },
-  });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /Neb release integrity check failed/);
-  assert.deepEqual(await readdir(join(root, 'ozwell', 'neb')), []);
+  assert.deepEqual(JSON.parse(result.stdout), argv);
 });
 
 // No desktop or remote service is started. The simulated config export is
 // the boundary to the pinned runtime's own parser; its CLI records the argv
 // it receives from the real top-level "ozwell" and "neb" entry points.
-async function startupFixture(t) {
+async function startupFixture(t, exitStatus = 0) {
   const cache = await isolated(t);
-  const target = `0.1.2-${process.platform}-${process.arch}-abi${process.versions.modules}`;
-  const dist = join(cache, 'ozwell', 'neb', target, 'node_modules', 'ozwell', 'dist');
+  for (const name of ['src', 'bin', 'package.json']) {
+    await cp(new URL('../' + name, import.meta.url), join(cache, name), { recursive: true });
+  }
+  const dist = join(cache, 'node_modules', '@mieweb', 'neb', 'dist');
   await mkdir(join(dist, 'neb'), { recursive: true });
-  await writeFile(join(dirname(dist), 'package.json'), '{"type":"module"}');
-  await writeFile(join(dist, 'config.js'), `export function loadConfig(env, argv) {
-    if (argv[0]?.startsWith('https://')) throw new Error('unexpected argument: ' + argv[0]);
-    return JSON.parse(env.NEB_FIXTURE_CONFIG);
-  }`);
-  await writeFile(join(dist, 'neb', 'cli.js'), 'console.log(JSON.stringify(process.argv.slice(2)));');
+  await writeFile(join(dirname(dist), 'package.json'), JSON.stringify({ type:'module', exports:{'./cli':'./dist/neb/cli.js'} }));
+  await writeFile(join(dist, 'config.js'), 'export function loadConfig(env) { return JSON.parse(env.NEB_FIXTURE_CONFIG); }');
+  await writeFile(join(dist, 'neb', 'cli.js'), 'console.log(JSON.stringify(process.argv.slice(2))); process.exitCode = ' + exitStatus);
   const tokenFile = join(cache, '.config', 'nebuchadnezzar', 'token');
   const stateFile = join(dirname(tokenFile), 'device.json');
   await mkdir(dirname(stateFile), { recursive: true, mode: 0o700 });
@@ -65,7 +40,7 @@ async function startupFixture(t) {
     stateFile,
     run(argv, overrides = {}, args = {}, binary = 'ozwell') {
       const env = { ...process.env, XDG_CACHE_HOME: cache, NEB_FIXTURE_CONFIG: JSON.stringify({ config: { tokenFile, ...overrides }, args }) };
-      return spawnSync(process.execPath, [fileURLToPath(new URL(`../bin/${binary}.mjs`, import.meta.url)), ...argv], { env, encoding: 'utf8' });
+      return spawnSync(process.execPath, [join(cache, 'bin', binary + '.mjs'), ...argv], { env, encoding: 'utf8' });
     },
   };
 }
@@ -129,9 +104,10 @@ test('local-only, configure, and one-off commands bypass a damaged identity; una
   const fresh = fixture.run(['neb']);
   assert.equal(fresh.status, 1);
   assert.match(fresh.stderr, /--orchestrator.*--enrollment-token-file/);
-  const link = fixture.run(['neb', 'https://orchestrator.example/pair/private-fixture']);
-  assert.equal(link.status, 1);
-  assert.match(link.stderr, /hidden pairing prompt/);
+  const invitation = 'https://orchestrator.example/pair/private-fixture';
+  const link = fixture.run(['neb', invitation], { orchestratorUrl: 'https://orchestrator.example' }, { pairing: { origin: 'https://orchestrator.example' } });
+  assert.equal(link.status, 0, link.stderr);
+  assert.deepEqual(JSON.parse(link.stdout), [invitation]);
   assert.doesNotMatch(link.stderr, /private-fixture/);
   await writeFile(fixture.stateFile, 'malformed', {mode: 0o600});
   const local = fixture.run(['neb', '--local-only']);

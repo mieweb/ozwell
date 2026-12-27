@@ -1,0 +1,44 @@
+name: Publish a scoped runtime
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Package to release from its version tag
+        type: choice
+        options: [neb, orchestrator]
+        required: true
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PACKAGE_DIR: packages/${{ inputs.package }}
+      COMPONENT: ${{ inputs.package }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - name: Verify immutable release inputs
+        run: |
+          version=$(node -p 'require("./" + process.env.PACKAGE_DIR + "/package.json").version')
+          test "$GITHUB_REF" = "refs/tags/$COMPONENT-v$version"
+          git merge-base --is-ancestor HEAD origin/main
+      - run: npm ci
+      - run: npm run build --workspace @mieweb/neb
+      - if: inputs.package == 'orchestrator'
+        run: |
+          npm ci --prefix packages/orchestrator --workspaces=false
+          npm run pack:neb --workspace @mieweb/neb
+          mkdir -p packages/orchestrator/downloads
+          cp packages/neb/artifacts/standalone/neb-cli.tgz packages/orchestrator/downloads/neb.tgz
+      - run: npm --prefix "$PACKAGE_DIR" run build
+      - run: npm --prefix "$PACKAGE_DIR" run typecheck
+      - run: npm --prefix "$PACKAGE_DIR" test
+      - run: npm publish "./$PACKAGE_DIR" --access public --provenance

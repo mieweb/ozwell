@@ -1,0 +1,86 @@
+{
+  "name": "@mieweb/neb",
+  "version": "0.2.0",
+  "description": "Share selected desktop, shell and file access from a device with Ozwell Orchestrator.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "neb": "dist/neb/cli.js",
+    "nebuchadnezzar": "dist/neb/cli.js"
+  },
+  "files": [
+    "dist",
+    "docs/third-party-notices.txt",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/prepare-assets.mjs",
+    "test": "vitest run test/unit",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "pack:neb": "npm run build && node scripts/package-neb.mjs",
+    "pack:standalone": "node installers/standalone/build.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@types/pngjs": "^6.0.5",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
+  },
+  "dependencies": {
+    "@fastify/static": "^10.1.10",
+    "@fastify/swagger": "^9.9.2",
+    "@fastify/swagger-ui": "^6.1.2",
+    "@fastify/websocket": "^11.3.4",
+    "@jellybrick/dbus-next": "0.11.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@prometheus-io/client": "^0.16.1",
+    "fastify": "^5.12.7",
+    "pino": "^10.4.0",
+    "pngjs": "^7.0.0",
+    "sharp": "^0.35.5",
+    "ulid": "^3.0.2",
+    "ws": "^8.22.0",
+    "x11": "^4.3.3",
+    "zod": "^4.6.7"
+  },
+  "optionalDependencies": {
+    "@trycua/cua-driver": "0.38.0",
+    "node-pty": "^1.1.0"
+  },
+  "allowScripts": {
+    "esbuild": true,
+    "node-pty": true,
+    "fsevents": false
+  },
+  "exports": {
+    "./cli": "./dist/neb/cli.js",
+    "./x11": "./dist/desktop.js",
+    "./device/broker": "./dist/device/broker.js",
+    "./device/protocol": "./dist/device/protocol.js",
+    "./device/connector": "./dist/device/connector.js",
+    "./device/session-info": "./dist/device/session-info.js",
+    "./device/runtime": "./dist/device/runtime.js",
+    "./x11/*": "./dist/x11/*.js",
+    "./presence": "./dist/presence/index.js",
+    "./errors": "./dist/errors.js",
+    "./coords": "./dist/coords.js",
+    "./tracing": "./dist/tracing.js",
+    "./metrics": "./dist/metrics.js",
+    "./image": "./dist/image.js",
+    "./ocr": "./dist/ocr.js"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mieweb/ozwell.git",
+    "directory": "packages/neb"
+  }
+}

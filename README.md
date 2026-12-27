@@ -51,12 +51,17 @@ npx ozwell neb --help
 
 Neb stores two different things in `~/.config/nebuchadnezzar/`. `sharing.json` records which desktop, shell, and files you chose to share. `device.json` holds the paired Orchestrator address and the device's private identity. Keep this file private. The `127.0.0.1:2069` address in the logs is the local diagnostics page. The `neb.channel.connected` log entry identifies the Orchestrator once it accepts the connection.
 
-On first use, the CLI installs the pinned Neb runtime into the OS user's cache and checks the archive's SHA-512 digest. Agent-only hosts use the agent commands independently of that installation. The device daemon is developed in [ozwell-computer](https://github.com/mieweb/ozwell-computer/pull/80).
+The CLI depends on an exact release of `@mieweb/neb`. npm installs that runtime alongside the CLI. Neb runs under the OS user who enrolled the device and uses that user’s saved sharing choices. [Neb guide](packages/neb/README.md)
+
+## One Orchestrator for personal devices and cloud desktops
+
+Orchestrator authenticates users, enrolls devices and routes tool calls over outbound connections. On a personal machine, the owner chooses desktop, shell and file access. A cloud X11 appliance also registers a device ID. Its provider manages creation, start, stop (where supported) and destruction. Agents discover either device with `list_devices`, acquire its desktop with `acquire_device`, pass the lease ID and fence to `device_call`, and finish with `release_device`. [Orchestrator guide](docs/orchestrator.md) · [X11 appliance](https://github.com/mieweb/ozwell-computer)
 
 ## Development and releases
 
 ```sh
 npm ci
+npm run build --workspace @mieweb/neb
 npm test
 node bin/ozwell.mjs --help
 ```
@@ -64,3 +69,5 @@ node bin/ozwell.mjs --help
 `bin/ozwell.mjs` and `src/cli.mjs` own the public command line. The package manifest here sets the npm version and executable mappings. Releases before 0.2.0 were built in `mieweb/ozwell-computer`.
 
 For a release, commit the version and lockfile to `main`, tag that commit `v<version>`, and push the tag. Run the **Publish to npm** GitHub Actions workflow on that tag. The workflow checks the version and tag, tests the CLI, and publishes with provenance using npm trusted publishing. The npm package maintainer configures `mieweb/ozwell` and `publish.yml` as the trusted publisher. A tag can also be tested directly with `npx --yes github:mieweb/ozwell#v0.2.0 --help`.
+
+Neb and Orchestrator have independent versions and npm packages. Tag the corresponding main commit `neb-v<version>` or `orchestrator-v<version>` and select the component in **Publish a scoped runtime**. Configure npm trusted publishing for each scoped package from `mieweb/ozwell` and `publish-runtime.yml`. Publish the pinned `@mieweb/neb` version before releasing the public CLI or appliance that consumes it. Signed installer templates have their own release manifest. Package CI installs all three candidate tarballs into a clean directory and pairs through `npx ozwell neb`.

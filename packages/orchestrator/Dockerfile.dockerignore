@@ -1,0 +1,16 @@
+**
+!packages/
+!packages/neb/
+!packages/neb/src/
+!packages/neb/src/session.ts
+!packages/neb/src/device/
+!packages/neb/src/device/protocol.ts
+!packages/orchestrator/
+!packages/orchestrator/package*.json
+!packages/orchestrator/tsconfig*.json
+!packages/orchestrator/src/
+!packages/orchestrator/src/**
+!packages/orchestrator/bin/
+!packages/orchestrator/bin/ozwell-orchestrator
+!packages/orchestrator/installers/
+!packages/orchestrator/installers/standalone-release.json

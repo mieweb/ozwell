@@ -1,0 +1,92 @@
+name: Standalone Neb installers
+
+on:
+  push:
+    branches: ['**']
+    paths: &installer-paths
+      - '.github/workflows/neb-windows-installer.yml'
+      - 'packages/neb/**'
+      - 'packages/orchestrator/src/standalone-installer.ts'
+  pull_request:
+    paths: *installer-paths
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.event_name != 'release'
+    strategy:
+      fail-fast: false
+      matrix: &targets
+        include:
+          - {target: windows, arch: x64, runner: windows-latest, ext: exe}
+          - {target: windows, arch: arm64, runner: windows-11-arm, ext: exe}
+          - {target: linux, arch: x64, runner: ubuntu-22.04, ext: sh}
+          - {target: linux, arch: arm64, runner: ubuntu-22.04-arm, ext: sh}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: packages/neb
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: packages/neb/package-lock.json
+      - run: npm ci --workspaces=false
+      - run: npm run pack:neb
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.24.0
+      - uses: actions/setup-go@v6
+        if: matrix.target == 'windows'
+        with:
+          go-version: 'stable'
+          cache: false
+      - name: Build standalone download
+        run: npm run pack:standalone -- ${{ matrix.target }} ${{ matrix.arch }}
+      - name: Run downloaded launcher with Node/npm/npx removed from PATH
+        run: node installers/standalone/smoke.mjs artifacts/standalone/neb-${{ matrix.target }}-${{ matrix.arch }}.${{ matrix.ext }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: neb-${{ matrix.target }}-${{ matrix.arch }}
+          path: packages/neb/artifacts/standalone/neb-${{ matrix.target }}-${{ matrix.arch }}.${{ matrix.ext }}
+          if-no-files-found: error
+
+  published:
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'neb-standalone-v')
+    strategy:
+      fail-fast: false
+      matrix: *targets
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      TEMPLATE: neb-${{ matrix.target }}-${{ matrix.arch }}.${{ matrix.ext }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Fetch the exact published artifact and verify its pinned length and SHA-256
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { installerRelease, installDownloads } from './packages/orchestrator/src/installer-release.ts';
+          const release = await installerRelease();
+          if (release.tag !== process.env.RELEASE_TAG) throw new Error('Release tag differs from the package manifest');
+          const file = release.files.find(file => file.name === process.env.TEMPLATE);
+          if (!file) throw new Error('Release manifest does not pin this installer');
+          await installDownloads('artifacts/standalone', { ...release, files: [file] });
+          JS
+      - name: Run the personalized release asset with Node/npm/npx removed from PATH
+        shell: bash
+        run: node packages/neb/installers/standalone/smoke.mjs "artifacts/standalone/$RELEASE_TAG/$TEMPLATE"

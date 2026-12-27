@@ -76,16 +76,7 @@ export async function prepareNebLaunch(argv, cliUrl) {
   // Let the pinned runtime apply its own flags, environment precedence and
   // platform defaults. The same resolved config will be used at startup.
   const { loadConfig } = await import(new URL('../config.js', cliUrl));
-  let parsed;
-  try { parsed = loadConfig(process.env, argv, 'neb'); }
-  catch {
-    // The legacy runtime echoes unrecognized positionals, including pairing secrets.
-    if (argv.some(value => /https?:\/\/.*\/pair\//i.test(value))) {
-      throw new Error('Run npx ozwell neb and paste the Add device link at the hidden pairing prompt.');
-    }
-    return { argv }; // Other usage errors retain the runtime's diagnostics and exit code.
-  }
-  const { config, args } = parsed;
+  const { config, args } = loadConfig(process.env, argv, 'neb');
   if (args.help || args.version || args.rearm || args.emp || args.printMcpTools) return { argv, showHelp: args.help };
   if (localOnly) {
     if (config.orchestratorUrl || args.pairing) throw new Error('Choose either --local-only or an Orchestrator connection.');

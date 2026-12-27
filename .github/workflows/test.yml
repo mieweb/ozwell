@@ -3,7 +3,7 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  cli:
+  packages:
     strategy:
       fail-fast: false
       matrix:
@@ -13,17 +13,32 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
-          node-version: '24'
+          node-version: '26'
       - run: npm ci
-      - run: npm test
-      - name: Check the packed CLI
+      - run: npm run build --workspace @mieweb/neb
+      - run: npm test --workspaces=false
+      - run: npm run typecheck --workspace @mieweb/neb
+      - if: runner.os == 'Linux'
+        run: npm test --workspace @mieweb/neb
+      - run: npm ci --prefix packages/orchestrator --workspaces=false
+      - run: npm --prefix packages/orchestrator run build
+      - run: npm --prefix packages/orchestrator run typecheck
+      - if: runner.os == 'Linux'
+        run: npm --prefix packages/orchestrator test
+      - name: Install and pair the matching package tarballs
         shell: bash
         run: |
-          archive=$(npm pack --silent --pack-destination "$RUNNER_TEMP")
-          cd "$RUNNER_TEMP"
-          npm exec --yes --package="./$archive" -- ozwell --version
-          npm exec --yes --package="./$archive" -- ozwell agent create --help
-          npm exec --yes --package="./$archive" -- ozwell neb --help >neb-help.txt
-          grep -F 'Usage: neb ' neb-help.txt
-          npm exec --yes --package="./$archive" -- neb --help >alias-help.txt
+          mkdir -p "$RUNNER_TEMP/bundles" "$RUNNER_TEMP/installed"
+          npm pack --workspace @mieweb/neb --pack-destination "$RUNNER_TEMP/bundles"
+          npm pack ./packages/orchestrator --pack-destination "$RUNNER_TEMP/bundles"
+          npm pack --workspaces=false --pack-destination "$RUNNER_TEMP/bundles"
+          cd "$RUNNER_TEMP/installed"
+          npm init -y
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/bundles/*.tgz
+          npx --offline ozwell --version
+          npx --offline ozwell agent create --help
+          npx --offline ozwell agent run --help
+          npx --offline ozwell neb --help >neb-help.txt
+          npx --offline neb --help >alias-help.txt
           cmp neb-help.txt alias-help.txt
+          node "$GITHUB_WORKSPACE/scripts/check-packed-pairing.mjs"
