@@ -31,8 +31,8 @@ is the virtual Linux/X11 desktop service: `ozwell-computer`, `dist/cli.js`,
 `ozwell-computer.service`, the existing container/Compose identity and port 8080.
 **Nebuchadnezzar** (`neb` / `nebuchadnezzar`, `dist/neb/cli.js`) is the actual-device
 agent on port 2069. It uses `NEB_*` configuration and locally persisted owner
-choices for desktop, shell and file APIs. Fresh defaults enable all three; the
-local setup checklist lets the owner uncheck and persist a subset or none.
+choices for desktop, shell and file APIs. The initial checklist selects all
+three. The owner must save a selection before the daemon starts.
 The runtimes reuse implementation and protocols; the computer command is not a
 Neb alias. Ozwell Orchestrator remains the enrollment/discovery/routing/control
 plane for both target types.
@@ -102,8 +102,8 @@ The owner runs local `neb configure` to open an interactive desktop/shell/files
 checklist. First setup starts with all boxes checked; Up/Down moves, Space
 toggles and Enter saves. Esc/Ctrl+C cancels without writing. Reopening setup loads
 the saved selection exactly. Noninteractive provisioning requires `--share desktop,shell,files`, a
-subset or `--share none` for diagnostics only. Without a saved policy all three
-assets are ON; a saved subset or none is never expanded by these defaults. The default policy is
+subset or `--share none` for diagnostics only. Unattended startup requires a saved
+policy and preserves the owner's exact choice. The default policy is
 `~/.config/nebuchadnezzar/sharing.json`, token is `~/.config/nebuchadnezzar/token`,
 and `--sharing-file` / `--token-file` select per-agent files. A selected file API
 root defaults to the owner's home and can be set using configure's `--fs-root`.
@@ -143,7 +143,7 @@ Verification required for the distinct-entry/sharing increment:
   versus `NEB_*`, and unchanged VM service/container/Compose behavior.
 - [x] Verify the actual local checklist starts with all three assets checked on
   first setup, supports unchecking/saving, and requires explicit `--share` without
-  a TTY. Fresh runtime defaults are all ON; saved none/subsets never gain assets.
+  a TTY. A missing policy blocks unattended startup. Saved choices never gain assets.
 - [x] Verify shell-only, files-only and none modes never initialize a desktop SDK
   or graphical-session probe.
 - [x] Verify independent asset admission across HTTP/MCP/reverse paths, default

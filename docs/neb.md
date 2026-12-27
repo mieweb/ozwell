@@ -76,9 +76,9 @@ saved selection exactly, including a subset or `none`; it does not add assets.
 The Files label shows its root. `neb configure --fs-root "$HOME/Shared"` opens
 the checklist with that root to use on save.
 
-First interactive startup also opens setup if no policy file exists. Without a
-saved policy, unattended startup uses all three assets ON. For unattended setup,
-provide an explicit selection instead of opening the checklist:
+First interactive startup opens the checklist when no policy exists. Without
+a terminal, Neb refuses to start until you save a policy, including when using
+`--local-only`. Run one of these commands as the account that will run Neb.
 
 ```bash
 neb configure --share shell
@@ -87,7 +87,7 @@ neb configure --share desktop,shell,files
 neb configure --share none
 ```
 
-These are alternative selections: each explicit `--share` replaces the asset
+Each explicit `--share` replaces the asset
 set. Quote comma-separated values in PowerShell, for example
 `--share 'desktop,shell,files'`, so the shim forwards one value.
 

@@ -417,7 +417,7 @@ guide rather than copying the POSIX command verbatim.
 The local checklist exports desktop, shell and file APIs. Fresh defaults are all
 checked; the owner can save a subset or `none`. First startup in an interactive
 terminal opens that checklist if no policy exists, before driver or network
-startup. A fresh noninteractive pairing requires an explicit saved sharing policy. Configure it as the installing OS user before unattended deployment. Existing saved choices are preserved. Configuration
+startup. All unattended starts, including local-only sessions, require a saved sharing policy. Configure it as the OS user who will run Neb. Existing saved choices are preserved. Configuration
 changes take effect after restarting Neb. A policy that omits desktop avoids
 native desktop-driver startup and session probing entirely.
 

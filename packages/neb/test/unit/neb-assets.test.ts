@@ -59,14 +59,14 @@ describe('computer and Neb installation choices', () => {
     expect(() => loadConfig({}, ['--no-auth'], 'neb')).toThrow('authentication');
   });
 
-  it('defaults all assets on, persists opt-outs exactly, and rejects malformed policy', async () => {
+  it('distinguishes a missing policy from saved choices and rejects malformed policy', async () => {
     const dir = await directory(); const path = join(dir, 'sharing.json');
-    expect((await loadSharing(path)).assets).toEqual([...ASSETS]);
+    expect(await loadSharing(path)).toBeUndefined();
     await configureSharing(['--share', 'shell', '--sharing-file', path]);
-    expect((await loadSharing(path)).assets).toEqual(['shell']);
+    expect((await loadSharing(path))?.assets).toEqual(['shell']);
     expect((await stat(path)).mode & 0o777).toBe(0o600);
     await configureSharing(['--share', 'none', '--sharing-file', path]);
-    expect((await loadSharing(path)).assets).toEqual([]);
+    expect((await loadSharing(path))?.assets).toEqual([]);
     const saved = await readFile(path, 'utf8');
     await expect(configureSharing(['--share', 'desktop,unknown', '--sharing-file', path])).rejects.toThrow('Choose');
     expect(await readFile(path, 'utf8')).toBe(saved);

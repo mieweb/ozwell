@@ -228,6 +228,41 @@ describe('Neb device ledger startup', () => {
     } finally { finish.open(); await connector.stop(); await desktop.stop(); }
   });
 
+  it.each([false, true])('requires saved sharing consent before unattended startup (connected %s)', async connected => {
+    const cli = fileURLToPath(new URL('../../src/neb/cli.ts', import.meta.url));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('NEB_')));
+    const sharing = join(dir, 'missing.json');
+    const token = join(dir, 'token');
+    // An empty token also blocks the old permissive startup before opening a desktop.
+    await writeFile(token, '');
+    await expect(promisify(execFile)(process.execPath, ['--import', 'tsx', cli,
+      '--token-file', token, '--connector-state-file', stateFile,
+      ...(connected ? ['--orchestrator', 'https://example.test'] : [])],
+    { env: { ...env, NEB_SHARING_FILE: sharing }, timeout: 10_000 })).rejects.toMatchObject({
+      code: 1, stderr: expect.stringMatching(/choose what to share.*configure/),
+    });
+    expect(await readdir(dir)).toEqual(['token']);
+  }, 15_000);
+
+  it('prints the offline catalog without a listener, sharing consent, or setup side effects', async () => {
+    const cli = fileURLToPath(new URL('../../src/neb/cli.ts', import.meta.url));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('NEB_')));
+    const sharing = join(dir, 'sharing.json');
+    const guard = 'data:text/javascript,' + encodeURIComponent(
+      "import { Server } from 'node:net'; Server.prototype.listen = () => { throw new Error('unexpected listener') }");
+    const list = async () => {
+      const { stdout } = await promisify(execFile)(process.execPath, ['--import', guard, '--import', 'tsx', cli,
+        '--sharing-file', sharing, '--token-file', join(dir, 'token'), '--connector-state-file', stateFile, '--print-mcp-tools'],
+      { env, timeout: 10_000 });
+      return JSON.parse(stdout).tools.map((t: { name: string }) => t.name);
+    };
+    expect(await list()).toEqual(expect.arrayContaining(['get_session', 'run_command', 'screenshot']));
+    expect(await readdir(dir)).toEqual([]);
+    await writeFile(sharing, JSON.stringify({ version: 1, assets: [] }));
+    expect(await list()).toEqual(['get_session']);
+    expect(await readdir(dir)).toEqual(['sharing.json']);
+  }, 25_000);
+
   it('restores local-only state before binding the CLI listener and unlocks on listen failure', async () => {
     const busy = createServer();
     await new Promise<void>(resolve => busy.listen(0, '127.0.0.1', resolve));

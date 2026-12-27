@@ -82,13 +82,17 @@ class NebRuntime implements ConnectorRuntime {
     return this.withClient(caller, client => client.callTool({ name, arguments: args }, undefined, { timeout: 11 * 60_000 }));
   }
 
+  listTools() {
+    return this.withClient(INVENTORY, client => client.listTools());
+  }
+
   async status(): Promise<Omit<ComputerDeviceStatus, 'lease' | 'coordination'>> {
     // A previous connector's heartbeat may finish after a restart. It must
     // not open an inventory client in the new connector's pool.
     const generation = this.generation;
     const session = await sessionInfo(this.ctx);
     if (generation !== this.generation) throw new Error('Device runtime is closed');
-    const inventory = await this.withClient(INVENTORY, client => client.listTools());
+    const inventory = await this.listTools();
     const nativeUnsupported = new Set(['drag', 'activate_window', 'launch_app']);
     const tools = inventory.tools.map((t) => t.name).filter((name) =>
       (DESKTOP_TOOLS.has(name) || SHELL_TOOLS.has(name) || FILE_TOOLS.has(name) || name === 'get_session') &&
@@ -105,6 +109,6 @@ class NebRuntime implements ConnectorRuntime {
   }
 }
 
-export function createNebRuntime(ctx: AppContext, stateFile: string, name?: string): ConnectorRuntime {
+export function createNebRuntime(ctx: AppContext, stateFile: string, name?: string): ConnectorRuntime & Pick<NebRuntime, 'listTools' | 'close'> {
   return new NebRuntime(ctx, stateFile, name);
 }

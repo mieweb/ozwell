@@ -58,12 +58,15 @@ async function stop({ child, finished }) {
   await finished;
 }
 
-function checkParserDiagnostics(runtime) {
+async function checkParserDiagnostics(runtime) {
   const commands = [
     [runtime],
     [resolve('node_modules/ozwell/bin/ozwell.mjs'), 'neb'],
     [resolve('node_modules/ozwell/bin/neb.mjs')],
   ];
+  const token = join(root, 'empty-token');
+  await writeFile(token, ''); // keep even a regressed binary from starting a desktop
+  const env = { ...cleanEnv, NEB_SHARING_FILE: join(root, 'missing-policy'), NEB_TOKEN_FILE: token };
   let diagnostic;
   for (const command of commands) {
     const result = spawnSync(process.execPath, [...command, '--unknown'], { env: cleanEnv, encoding: 'utf8', timeout: 15000 });
@@ -72,7 +75,13 @@ function checkParserDiagnostics(runtime) {
     assert.match(result.stderr, /unknown flag: --unknown[\s\S]*Usage: neb/);
     diagnostic ??= result.stderr;
     assert.equal(result.stderr, diagnostic);
+    const local = command[0] === runtime ? command : [...command, '--local-only'];
+    const fresh = spawnSync(process.execPath, local, { env, encoding: 'utf8', timeout: 15000 });
+    if (fresh.error) throw fresh.error;
+    assert.equal(fresh.status, 1, fresh.stderr);
+    assert.match(fresh.stderr, /choose what to share.*configure/);
   }
+  await assert.rejects(access(env.NEB_SHARING_FILE), { code: 'ENOENT' });
 }
 
 try {
@@ -81,7 +90,7 @@ try {
   for (const file of [...Object.values(manifest.bin), ...Object.values(manifest.exports), 'dist/web/static/native.js', 'dist/web/static/native.css']) {
     if (!file.includes('*')) await access(join(nebDir, file));
   }
-  checkParserDiagnostics(join(nebDir, manifest.exports['./cli']));
+  await checkParserDiagnostics(join(nebDir, manifest.exports['./cli']));
   const orchPort = Number(process.env.PACKED_TEST_PORT) || await port();
   const provider = process.env.PACKED_X11_PROVIDER_URI;
   if (provider) assert(provider.startsWith('docker:///') && new URL(provider).searchParams.has('image'), 'Use a local Docker test image for VM acceptance');
