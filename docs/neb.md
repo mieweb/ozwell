@@ -36,10 +36,10 @@ the [orchestrator guide](orchestrator.md).
 The npm command takes the entire pairing URL, including its key. Use a CLI release that includes the matching scoped Neb runtime.
 
 ```sh
-npx ozwell neb 'https://orchestrator.example.com/pair/<one-time-key>'
+npx ozwell neb "https://orchestrator.example.com/pair/<one-time-key>"
 ```
 
-On subsequent starts, run `npx ozwell neb --orchestrator 'https://orchestrator.example.com'` with a compatible CLI. Neb reconnects using the identity saved for your OS user.
+On subsequent starts, run `npx ozwell neb --orchestrator "https://orchestrator.example.com"` with a compatible CLI. Neb reconnects using the identity saved for your OS user.
 
 For local-only use, run `npx ozwell neb --local-only`. Neb skips the outbound channel
 and still locks the same state file and checks for unfinished desktop work.

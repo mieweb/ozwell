@@ -357,7 +357,7 @@ Neb tarball readable by the service and set `ORCHESTRATOR_NEB_PACKAGE_PATH`
 to its absolute path inside the container or host.
 
 If your npm registry serves an `ozwell` release with positional pairing links, set
-`ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE=true` to show `npx ozwell neb '<pairing-url>'`.
+`ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE=true` to show `npx ozwell neb "<pairing-url>"`.
 This npx option works even without a local Neb archive.
 
 #### Operator-issued enrollment files

@@ -5,7 +5,7 @@ Neb shares the desktop, shell and files selected by the computer's owner and con
 Use **Add device** on your Orchestrator to obtain a one-time pairing URL. With Node.js 24 or newer installed, run:
 
 ```sh
-npx ozwell neb 'https://orchestrator.example.com/pair/<key>'
+npx ozwell neb "https://orchestrator.example.com/pair/<key>"
 ```
 
 For Windows, macOS and Linux owner setup, see the [Neb guide](https://github.com/mieweb/ozwell/blob/main/docs/neb.md). Build and test this package from `packages/neb` with `npm ci --workspaces=false`, `npm run build` and `npm test`. The scoped package version is released independently of the public CLI. The [Windows and Linux installer guide](installers/standalone/README.md) and [macOS installer guide](installers/macos/README.md) describe the bundled downloads.
