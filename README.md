@@ -45,7 +45,13 @@ npx ozwell neb configure
 npx ozwell neb --help
 ```
 
-Bare `npx ozwell` also starts Neb. On first use, the CLI installs the pinned Neb runtime into the OS user's cache and checks the release archive against its SHA-512 digest. Agent-only hosts can use the agent commands independently of that installation. Neb 0.1.2 supports `--orchestrator <url> --enrollment-token-file <path>` for device registration. Users choose which desktop, shell, and files to share. The device daemon is developed in [ozwell-computer](https://github.com/mieweb/ozwell-computer/pull/80).
+**First start.** Run `npx ozwell neb` and enter the HTTPS address of your Orchestrator. Open the displayed address, sign in, and choose **Add device**. Paste its pairing link or copied curl command at the hidden terminal prompt. You can also paste a pairing link directly at the first prompt. On a graphical machine the CLI tries to open the dashboard for you. For unattended first-time setup, supply `--orchestrator <url> --enrollment-token-file <path>`.
+
+**Later starts.** Run `npx ozwell neb` as the same OS user. Neb reconnects to the Orchestrator saved by the installer or a previous CLI pairing. Ctrl+C stops the running daemon and preserves the registration. Bare `npx ozwell` does the same thing. To use only the local service for this run, use `npx ozwell neb --local-only`.
+
+Neb stores two different things in `~/.config/nebuchadnezzar/`. `sharing.json` records which desktop, shell, and files you chose to share. `device.json` holds the paired Orchestrator address and the device's private identity. Keep this file private. The `127.0.0.1:2069` address in the logs is the local diagnostics page. The `neb.channel.connected` log entry identifies the Orchestrator once it accepts the connection.
+
+On first use, the CLI installs the pinned Neb runtime into the OS user's cache and checks the archive's SHA-512 digest. Agent-only hosts use the agent commands independently of that installation. The device daemon is developed in [ozwell-computer](https://github.com/mieweb/ozwell-computer/pull/80).
 
 ## Development and releases
 

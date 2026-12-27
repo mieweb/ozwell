@@ -1,6 +1,6 @@
 {
   "name": "ozwell",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Register Ozwell agents, run workers, and share devices with Neb.",
   "type": "module",
   "bin": {

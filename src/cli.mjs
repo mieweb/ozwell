@@ -9,7 +9,8 @@ Usage:
   ozwell neb configure
   ozwell --version
 
-Run ozwell without arguments to start Neb on this device.
+Run ozwell or ozwell neb to reconnect this device or pair it with an Orchestrator.
+Use ozwell neb --local-only to start the local service without an Orchestrator.
 Use ozwell neb --help for desktop, shell, and file sharing options.
 `;
 

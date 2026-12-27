@@ -5,6 +5,7 @@ import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { prepareNebLaunch } from './neb-launch.mjs';
 
 // Pin Neb independently of the public CLI, which owns the ozwell package name.
 const version = '0.1.2';
@@ -74,7 +75,14 @@ async function runtimePath() {
 
 export async function runNeb(args) {
   const cli = await runtimePath();
+  const cliUrl = pathToFileURL(cli);
+  const launch = await prepareNebLaunch(args, cliUrl);
   // Neb owns the original terminal, working directory, exit status and signals.
-  process.argv.splice(1, process.argv.length - 1, cli, ...args);
-  await import(pathToFileURL(cli).href);
+  process.argv.splice(1, process.argv.length - 1, cli, ...launch.argv);
+  try {
+    await import(cliUrl.href);
+    if (launch.showHelp) process.stdout.write('\nA paired Neb reconnects to its saved Orchestrator. Use --local-only to run locally.\n');
+  } finally {
+    await launch.cleanup?.();
+  }
 }
