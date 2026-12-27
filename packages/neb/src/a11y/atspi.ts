@@ -8,6 +8,22 @@ import { markDesktopDispatch } from '../device/dispatch.js';
 
 type Ref = [string, string]; // [bus name, object path]
 
+const CALL_TIMEOUT_MS = 5000;
+const MAX_INFLIGHT = 24;
+interface BusCalls { inflight: number; waiting: Set<() => void> }
+
+async function withDeadline<T>(request: Promise<T>, method: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`timeout calling ${method}`)), CALL_TIMEOUT_MS);
+      }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
 const STATES = [
   'invalid', 'active', 'armed', 'busy', 'checked', 'collapsed', 'defunct', 'editable', 'enabled', 'expandable',
   'expanded', 'focusable', 'focused', 'has_tooltip', 'horizontal', 'iconified', 'modal', 'multi_line', 'multiselectable',
@@ -89,9 +105,9 @@ export class A11y {
         try {
           // Connection failures are emitted as events, independently of the method reply.
           const failed = new Promise<never>((_, reject) => sb.on('error', reject));
-          const reply = await Promise.race([failed, sb.call(new Message({
+          const reply = await withDeadline(Promise.race([failed, sb.call(new Message({
             destination: 'org.a11y.Bus', path: '/org/a11y/bus', interface: 'org.a11y.Bus', member: 'GetAddress',
-          }))]);
+          }))]), 'org.a11y.Bus.GetAddress');
           const address = reply?.body[0];
           return typeof address === 'string' ? address : null;
         } finally {
@@ -110,6 +126,7 @@ export class A11y {
         if (!addr) throw unsupported('a11y', 'no AT-SPI bus found (AT_SPI_BUS root property or org.a11y.Bus); start at-spi2-core in the desktop session');
         if (this.connecting !== attempt) throw new Error('accessibility connection closed');
         const bus = sessionBus({ busAddress: addr });
+        this.calls.set(bus, { inflight: 0, waiting: new Set() });
         let failure: Error | undefined;
         bus.on('error', (error: Error) => {
           failure = error;
@@ -150,15 +167,27 @@ export class A11y {
     }
   }
 
-  // Bounded concurrency: tree walks issue many small D-Bus calls; pipelining them is far
-  // faster than one at a time, but an unbounded burst can starve the target app.
-  private inflight = 0;
-  private waiting: Array<() => void> = [];
-  private static readonly MAX_INFLIGHT = 24;
+  // dbus-next does not settle pending calls on disconnect. A new connection
+  // must not inherit the old connection's slots or queue.
+  private calls = new WeakMap<MessageBus, BusCalls>();
 
   private async call(bus: MessageBus, dest: string, path: string, iface: string, member: string, signature?: string, body?: unknown[], kind: 'read' | 'write' = 'read'): Promise<any[]> {
-    if (this.inflight >= A11y.MAX_INFLIGHT) await new Promise<void>((r) => this.waiting.push(r));
-    else this.inflight++;
+    const pool = this.calls.get(bus);
+    if (!pool) throw new ApiError('stale_snapshot', 'the AT-SPI bus changed; fetch the tree again');
+    const method = `${iface}.${member}`;
+    if (pool.inflight >= MAX_INFLIGHT) {
+      let grant!: () => void;
+      const slot = new Promise<void>(resolve => { grant = resolve; pool.waiting.add(grant); });
+      try { await withDeadline(slot, method); }
+      finally { pool.waiting.delete(grant); }
+      if (this.calls.get(bus) !== pool) throw new ApiError('stale_snapshot', 'the AT-SPI bus changed; fetch the tree again');
+    } else pool.inflight++;
+    const release = () => {
+      const next = pool.waiting.values().next().value;
+      if (next) { pool.waiting.delete(next); next(); }
+      else pool.inflight--;
+    };
+    let request: ReturnType<MessageBus['call']>;
     try {
       const msg = new Message({ destination: dest, path, interface: iface, member, ...(signature ? { signature, body } : {}) });
       if (kind === 'write') {
@@ -167,18 +196,14 @@ export class A11y {
         if (this.bus !== bus) throw new ApiError('stale_snapshot', 'the AT-SPI bus changed; fetch the tree again');
         markDesktopDispatch();
       }
-      let timer: NodeJS.Timeout | undefined;
-      const reply = await Promise.race([
-        bus.call(msg),
-        new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout calling ${iface}.${member}`)), 5000); }),
-      ]).finally(() => clearTimeout(timer));
-      return reply?.body ?? [];
-    } finally {
-      // Hand the slot directly to the next waiter so a new caller cannot take it first.
-      const next = this.waiting.shift();
-      if (next) next();
-      else this.inflight--;
+      request = bus.call(msg);
+    } catch (error) {
+      release();
+      throw error;
     }
+    // A caller timing out does not cancel the provider's outstanding request.
+    const reply = await withDeadline(request.finally(release), method);
+    return reply?.body ?? [];
   }
 
   private async props(bus: MessageBus, ref: Ref, iface: string): Promise<Record<string, any>> {
@@ -427,6 +452,13 @@ export class A11y {
   }
 
   private disconnect(bus: MessageBus) {
+    const pool = this.calls.get(bus);
+    this.calls.delete(bus);
+    // Wake waiters so they observe the retired bus before sending anything.
+    if (pool) {
+      for (const wake of pool.waiting) wake();
+      pool.waiting.clear();
+    }
     if (this.bus === bus) {
       this.bus = null;
       this.snapshots = [];

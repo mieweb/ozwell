@@ -153,6 +153,75 @@ describe('AT-SPI action dispatch', () => {
 });
 
 describe('AT-SPI bus lifecycle', () => {
+  it('bounds a silent session-bus address lookup and allows a later connection', async () => {
+    vi.useFakeTimers();
+    const { a11y, bus } = fixture();
+    vi.stubEnv('AT_SPI_BUS_ADDRESS', undefined);
+    vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/fake/session');
+    bus.call.mockImplementationOnce(() => new Promise(() => {}));
+    const lookup = a11y.capability();
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(lookup).resolves.toMatchObject({ available: false });
+    expect(bus.call).toHaveBeenCalledWith(expect.objectContaining({ member: 'GetAddress' }));
+    expect(bus.disconnect).toHaveBeenCalledOnce();
+    vi.stubEnv('AT_SPI_BUS_ADDRESS', 'unix:path=/fake/restored');
+    fakeBus();
+    await expect(a11y.capability()).resolves.toMatchObject({ available: true });
+  });
+
+  it('keeps timed-out calls counted until their replies arrive and drops expired waiters', async () => {
+    vi.useFakeTimers();
+    const { a11y, bus } = fixture();
+    await a11y.capability();
+    const replies: Array<(error?: Error) => void> = [];
+    bus.call.mockImplementation(() => new Promise((resolve, reject) => {
+      replies.push(error => error ? reject(error) : resolve({ body: [[]] }));
+    }));
+    const first = Promise.allSettled(Array.from({ length: 24 }, () => a11y.tree()));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(replies).toHaveLength(24);
+    const queued = Promise.allSettled([a11y.tree(), a11y.tree()]);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect((await first).every(result => result.status === 'rejected')).toBe(true);
+    expect(replies).toHaveLength(24);
+    replies[0](new Error('late provider failure'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(replies).toHaveLength(25);
+    replies[24]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(replies).toHaveLength(26);
+    replies[25]();
+    expect((await queued).every(result => result.status === 'fulfilled')).toBe(true);
+
+    const saturated = Promise.allSettled([a11y.tree(), a11y.tree()]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await saturated).every(result => result.status === 'rejected')).toBe(true);
+    expect(replies).toHaveLength(27);
+    for (const finish of replies) finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(replies).toHaveLength(27);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a disconnected saturated provider cannot block or dispatch into the replacement connection', async () => {
+    vi.useFakeTimers();
+    const { a11y, bus } = fixture();
+    await a11y.capability();
+    const replacement = fakeBus();
+    bus.call.mockClear().mockImplementation(() => new Promise(() => {}));
+    const old = Promise.allSettled(Array.from({ length: 25 }, () => a11y.tree()));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bus.call).toHaveBeenCalledTimes(24);
+    bus.emit('error', new Error('connection lost'));
+    const next = a11y.capability();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(replacement.call).toHaveBeenCalledOnce();
+    await expect(next).resolves.toMatchObject({ available: true });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await old).every(result => result.status === 'rejected')).toBe(true);
+    expect(bus.call).toHaveBeenCalledTimes(24);
+  });
+
   it('shares each initialization, reconnects after an error, and ignores late errors on the old bus', async () => {
     const { a11y, bus } = fixture();
     const replacement = fakeBus();
