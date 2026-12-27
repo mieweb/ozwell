@@ -94,14 +94,33 @@ export async function sessionInfo(ctx: Pick<AppContext, 'desktop' | 'config'>) {
   };
 }
 
-export async function requireDesktop(ctx: Pick<AppContext, 'desktop' | 'config'>) {
+async function availableSession(ctx: Pick<AppContext, 'desktop' | 'config'>) {
   const session = await desktopSession(ctx);
   if (session.state !== 'available') throw new ApiError('permission_denied', session.reason || `Desktop session is ${session.state}`, { feature: 'desktop.session' });
+  return session;
 }
 
+export async function requireDesktop(ctx: Pick<AppContext, 'desktop' | 'config'>) {
+  await availableSession(ctx);
+}
+
+/** A physical X11 read must finish in the same unlocked graphical login. */
+export async function beginDesktopRead(ctx: Pick<AppContext, 'desktop' | 'config'>) {
+  const { session_id, session_generation, user } = await availableSession(ctx);
+  if (ctx.config.service !== 'neb' || ctx.desktop.kind !== 'x11') return;
+  const uid = user?.id;
+  return async () => {
+    const current = await availableSession(ctx);
+    if (current.session_id !== session_id || current.session_generation !== session_generation || current.user?.id !== uid)
+      throw new ApiError('permission_denied', 'Desktop login changed during the read', { feature: 'desktop.session' });
+  };
+}
+
+export const DESKTOP_READS = new Set(['screenshot', 'list_windows', 'get_ui_tree', 'find_element', 'get_clipboard']);
+
 export const DESKTOP_TOOLS = new Set([
-  'screenshot', 'click', 'double_click', 'move', 'drag', 'scroll', 'type_text', 'press_key', 'hotkey',
-  'list_windows', 'activate_window', 'launch_app', 'get_ui_tree', 'find_element', 'ui_action', 'get_clipboard', 'set_clipboard',
+  ...DESKTOP_READS, 'click', 'double_click', 'move', 'drag', 'scroll', 'type_text', 'press_key', 'hotkey',
+  'activate_window', 'launch_app', 'ui_action', 'set_clipboard',
 ]);
 export const SHELL_TOOLS = new Set(['run_command', 'command_output']);
 export const FILE_TOOLS = new Set(['read_file', 'write_file']);

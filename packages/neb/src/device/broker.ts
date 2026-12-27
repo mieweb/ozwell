@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { ApiError, toApiError } from '../errors.js';
 import { MAX_FRAME_BYTES, type DesktopLease, type DeviceRequest } from './protocol.js';
-import { DESKTOP_TOOLS, FILE_TOOLS, SHELL_TOOLS } from './session-info.js';
+import { DESKTOP_READS, DESKTOP_TOOLS, FILE_TOOLS, SHELL_TOOLS } from './session-info.js';
 
 interface Receipt { digest: string; pending?: Promise<unknown>; body?: Buffer }
 interface Ledger { fence: number; pending: string[]; uncertain?: boolean }
@@ -206,7 +206,7 @@ export class DeviceBroker {
       this.pending.add(request.id);
     }
     let admitted = false;
-    const mutation = desktop && !['screenshot', 'list_windows', 'get_ui_tree', 'find_element', 'get_clipboard'].includes(request.name);
+    const mutation = desktop && !DESKTOP_READS.has(request.name);
     try {
       if (desktop) {
         await this.persist();

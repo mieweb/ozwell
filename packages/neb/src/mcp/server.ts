@@ -13,9 +13,9 @@ import { filePath, withFiles } from '../fs/index.js';
 import { m } from '../metrics.js';
 import { traceIdsOf } from '../trace-context.js';
 import { tracer } from '../tracing.js';
-import { DESKTOP_TOOLS, requireDesktop, sessionInfo } from '../device/session-info.js';
+import { beginDesktopRead, DESKTOP_READS, DESKTOP_TOOLS, requireDesktop, sessionInfo } from '../device/session-info.js';
 import { hostname } from 'node:os';
-import { allowsTool } from '../neb/assets.js';
+import { allowsTool, requireAppLaunch } from '../neb/assets.js';
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 interface ToolResult { content: Content[]; isError?: boolean; [k: string]: unknown }
@@ -96,7 +96,16 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
           ctx.emergency?.assertSafe();
           if (!allowsTool(config, name)) throw new ApiError('permission_denied', 'The device owner has not shared this tool');
           if (!DESKTOP_TOOLS.has(name)) return cb(...a);
-          const run = async () => { await requireDesktop(ctx); return cb(...a); };
+          const run = async () => {
+            if (!DESKTOP_READS.has(name)) {
+              await requireDesktop(ctx);
+              return cb(...a);
+            }
+            const verify = await beginDesktopRead(ctx);
+            const result = await cb(...a);
+            if (verify) await verify();
+            return result;
+          };
           return !admittedByBroker && ctx.broker ? ctx.broker.withLocalControl(run) : run();
         });
         // Only the error's reason: its message can quote tool arguments (a path, a command).
@@ -178,7 +187,7 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
     description: 'Launch a GUI application on the desktop (e.g. "xterm", "firefox-esr").',
     inputSchema: { command: z.string(), args: z.array(z.string()).optional() },
   }, async (a) => wrap(async () => {
-    if (!config.exec) throw new ApiError('permission_denied', 'launching apps is disabled');
+    requireAppLaunch(config);
     const r = await desktop.launchApp(a.command, a.args);
     await new Promise((res) => setTimeout(res, 500));
     return text(r);

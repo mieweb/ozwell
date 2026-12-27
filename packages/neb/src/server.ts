@@ -21,7 +21,7 @@ import webRoutes, { webBuild } from './web/routes.js';
 import mcpRoutes from './mcp/server.js';
 import { m, render as renderMetrics, setCpus, setVersion } from './metrics.js';
 import { errors, media } from './routes/schemas.js';
-import { requireDesktop } from './device/session-info.js';
+import { beginDesktopRead, requireDesktop } from './device/session-info.js';
 import type { EmergencyCircuit } from './neb/emergency.js';
 import { assetRoute, requireAsset } from './neb/assets.js';
 
@@ -173,13 +173,37 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     if (path === '/health' || path === '/mcp' || path === '/api/v1/session' || path === '/api/v1/capabilities' || path === '/' || path === '/index.html' || path === '/favicon.ico' || path.startsWith('/static/') || path.startsWith('/novnc/') || path.startsWith('/api/docs')) return;
     if (path.startsWith('/api/') || path.startsWith('/files/')) throw new ApiError('permission_denied', 'This API is not an owner-shared Neb asset');
   });
+  // onSend also covers handlers that send binary data directly with reply.send().
+  const pendingReads = new WeakMap<FastifyRequest, () => Promise<void>>();
+  app.addHook('onSend', async (req, reply, payload) => {
+    const verify = pendingReads.get(req);
+    if (!verify) return payload;
+    pendingReads.delete(req);
+    try {
+      await verify();
+      return payload;
+    } catch (error) {
+      // Discard the capture handle and geometry along with the image bytes.
+      for (const key of ['x-screenshot-id', 'x-image-size', 'x-native-size', 'x-scale', 'x-origin']) reply.removeHeader(key);
+      throw error;
+    }
+  });
   // Hold admission until the route's actual work settles, including when its
   // HTTP client disconnects early. Signed URLs pass through this hook too.
   app.addHook('onRoute', route => {
     if (assetRoute(route.url) !== 'desktop' || route.url === '/websockify') return;
     const handler = route.handler;
     route.handler = async function (req, reply) {
-      const run = async () => { await requireDesktop(ctx); return handler.call(this, req, reply); };
+      const run = async () => {
+        // Finding elements uses POST. The bounds update reads the window again after a delay.
+        if (req.method === 'GET' || req.method === 'HEAD' || route.url === '/api/v1/a11y/find' || route.url === '/api/v1/windows/:id/bounds') {
+          const verify = await beginDesktopRead(ctx);
+          if (verify) pendingReads.set(req, verify);
+        } else {
+          await requireDesktop(ctx);
+        }
+        return handler.call(this, req, reply);
+      };
       return ctx.broker ? ctx.broker.withLocalControl(run) : run();
     };
   });

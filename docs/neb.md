@@ -106,6 +106,9 @@ After upgrading or changing the shared directory, issue new signed file URLs.
 An enabled shell has the account's authority and can access other files or applications beyond the file
 and desktop APIs. It can also launch programs independently of the native
 app-launch/open routes, which are unsupported on macOS and Windows.
+On X11, `launch_app`, `/api/v1/apps/launch` and `/api/v1/open` start
+processes and require both desktop and shell sharing. Sharing desktop and
+files alone leaves these operations disabled.
 
 Read live output continuously from `POST /api/v1/exec?stream=1` and
 `/api/v1/pty`. If the outgoing queue would exceed 1 MiB, Neb disconnects
@@ -555,7 +558,13 @@ XWayland can set `DISPLAY` for X11 applications while logind reports
 desktop control. Sharing only shell or files skips the graphical session probe
 and X connection.
 
-Neb's `/` page uses the session-checked screenshot API on Linux too. Physical Neb disables long-lived VNC connections. For each desktop action the daemon checks the current OS session. Local HTTP, signed previews, and local MCP share the connector’s desktop lease authority. An explicitly shared shell runs as the provisioning user and retains that account’s OS permissions.
+Neb's `/` page uses the session-checked screenshot API on Linux too. Physical
+Neb disables long-lived VNC connections. The daemon checks the OS session
+before desktop operations and verifies the same unlocked X11 login again
+before returning window, accessibility, clipboard or screenshot data over
+HTTP or MCP. Local HTTP, signed previews and local MCP share the connector’s
+desktop lease authority. An explicitly shared shell runs as the provisioning
+user and retains that account’s OS permissions.
 
 ## Verification status and known gaps
 

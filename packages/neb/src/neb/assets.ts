@@ -21,9 +21,22 @@ export function hasAsset(config: Pick<Config, 'service' | 'sharedAssets' | 'exec
   return sharedAssets(config).includes(asset);
 }
 
-export function allowsTool(config: Pick<Config, 'service' | 'sharedAssets' | 'exec'>, name: string): boolean {
+// Neb also sets exec for file access. Starting a desktop process requires
+// independent permission to run commands, including via xdg-open.
+function canLaunchApps(config: Pick<Config, 'service' | 'sharedAssets' | 'exec'>): boolean {
+  return config.exec && hasAsset(config, 'desktop') && hasAsset(config, 'shell');
+}
+
+export function requireAppLaunch(config: Pick<Config, 'service' | 'sharedAssets' | 'exec'>) {
+  if (!canLaunchApps(config)) throw new ApiError('permission_denied', config.service === 'neb'
+    ? 'Launching applications requires desktop and shell sharing'
+    : 'Launching applications is disabled (OZWELL_COMPUTER_EXEC=false)');
+}
+
+export function allowsTool(config: Pick<Config, 'service' | 'sharedAssets' | 'exec' | 'backend'>, name: string): boolean {
   if (config.service !== 'neb') return true;
   if (name === 'get_session') return true;
+  if (name === 'launch_app') return config.backend === 'x11' && canLaunchApps(config);
   const asset = toolAsset(name);
   return asset !== null && hasAsset(config, asset);
 }

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { ApiError } from '../errors.js';
+import { requireAppLaunch } from '../neb/assets.js';
 import type { AppContext } from '../server.js';
 import { m } from '../metrics.js';
 import { bounds, errors, media, ok, prop, record, roster, windowInfo, windowRef } from './schemas.js';
@@ -85,7 +86,7 @@ export default async function windowRoutes(app: FastifyInstance, ctx: AppContext
   app.post('/api/v1/apps/launch', {
     schema: {
       tags: ['apps'], summary: 'Launch an application',
-      description: 'Starts a detached process on the desktop (not through a shell). Disabled when OZWELL_COMPUTER_EXEC=false.',
+      description: 'Starts a detached process on the desktop. Requires desktop and shell sharing on Neb. Disabled when OZWELL_COMPUTER_EXEC=false.',
       body: {
         type: 'object', required: ['command'], additionalProperties: false,
         properties: {
@@ -98,7 +99,7 @@ export default async function windowRoutes(app: FastifyInstance, ctx: AppContext
       response: { 200: launched, ...errors },
     },
   }, async (req) => {
-    if (!config.exec) throw new ApiError('permission_denied', 'launching apps is disabled (OZWELL_COMPUTER_EXEC=false)');
+    requireAppLaunch(config);
     const b = req.body as { command: string; args?: string[]; env?: Record<string, string>; cwd?: string };
     return desktop.launchApp(b.command, b.args, b.env, b.cwd);
   });
@@ -106,12 +107,12 @@ export default async function windowRoutes(app: FastifyInstance, ctx: AppContext
   app.post('/api/v1/open', {
     schema: {
       tags: ['apps'], summary: 'Open a file or URL with its default application',
-      description: 'Runs xdg-open. Disabled when OZWELL_COMPUTER_EXEC=false.',
+      description: 'Runs xdg-open. Requires desktop and shell sharing on Neb. Disabled when OZWELL_COMPUTER_EXEC=false.',
       body: { type: 'object', required: ['target'], properties: { target: prop('string', 'Path or URL; must not start with "-"', { minLength: 1 }) } },
       response: { 200: launched, ...errors },
     },
   }, async (req) => {
-    if (!config.exec) throw new ApiError('permission_denied', 'opening targets is disabled (OZWELL_COMPUTER_EXEC=false)');
+    requireAppLaunch(config);
     const { target } = req.body as { target: string };
     if (target.startsWith('-')) throw new ApiError('invalid_request', 'target must not start with "-"');
     return desktop.open(target);
