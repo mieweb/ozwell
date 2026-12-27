@@ -1,0 +1,25 @@
+name: Publish to npm
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Verify the release tag belongs to main
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          test "$GITHUB_REF" = "refs/tags/v$version"
+          git merge-base --is-ancestor HEAD origin/main
+      - run: npm ci
+      - run: npm test
+      - run: npm publish --access public --provenance

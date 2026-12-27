@@ -1,0 +1,33 @@
+{
+  "name": "ozwell",
+  "version": "0.2.0",
+  "description": "Register Ozwell agents, run workers, and share devices with Neb.",
+  "type": "module",
+  "bin": {
+    "ozwell": "bin/ozwell.mjs",
+    "neb": "bin/neb.mjs"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mieweb/ozwell.git"
+  },
+  "homepage": "https://github.com/mieweb/ozwell#readme",
+  "bugs": {
+    "url": "https://github.com/mieweb/ozwell/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

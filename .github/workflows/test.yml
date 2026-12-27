@@ -1,0 +1,29 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm test
+      - name: Check the packed CLI
+        shell: bash
+        run: |
+          archive=$(npm pack --silent --pack-destination "$RUNNER_TEMP")
+          cd "$RUNNER_TEMP"
+          npm exec --yes --package="./$archive" -- ozwell --version
+          npm exec --yes --package="./$archive" -- ozwell agent create --help
+          npm exec --yes --package="./$archive" -- ozwell neb --help >neb-help.txt
+          grep -F 'Usage: neb ' neb-help.txt
+          npm exec --yes --package="./$archive" -- neb --help >alias-help.txt
+          cmp neb-help.txt alias-help.txt
