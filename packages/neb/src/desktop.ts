@@ -132,8 +132,8 @@ export class Desktop implements DesktopBackend {
     const ctl: Controllers = {
       s,
       input: new InputController(s, this.checkSession),
-      windows: new WindowManager(s),
-      clipboard: new Clipboard(s),
+      windows: new WindowManager(s, this.checkSession),
+      clipboard: new Clipboard(s, this.checkSession),
     };
     ctl.windows.on('created', (d) => this.bus.publish('window.created', d));
     ctl.windows.on('destroyed', (d) => this.bus.publish('window.destroyed', d));
@@ -418,17 +418,10 @@ export class Desktop implements DesktopBackend {
   }
 
   private async paste(ctl: Controllers, text: string) {
-    const prev = await ctl.clipboard.read().catch(() => null);
-    if (this.checkSession) await this.checkSession();
-    await ctl.clipboard.write({ text });
-    try {
+    await ctl.clipboard.withTemporaryText(text, async () => {
       await sleep(30);
       await ctl.input.tap(this.keysym('v'), { modifiers: ['ctrl'] });
       await sleep(200);
-    } finally {
-      if (prev && (prev.text !== undefined || prev.image_png_base64)) {
-        await ctl.clipboard.write({ text: prev.text, image_png_base64: prev.image_png_base64 });
-      }
-    }
+    });
   }
 }

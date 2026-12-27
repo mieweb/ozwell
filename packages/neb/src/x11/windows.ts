@@ -55,7 +55,7 @@ export class WindowManager extends EventEmitter {
   private refreshTimer: NodeJS.Timeout | null = null;
   private boundsTimers = new Map<number, NodeJS.Timeout>();
 
-  constructor(private s: XSession) {
+  constructor(private s: XSession, private readonly checkSession?: () => Promise<void>) {
     super();
     s.on('xevent', (ev: any) => void this.onEvent(ev));
     void this.refresh(false).catch(() => undefined);
@@ -267,6 +267,8 @@ export class WindowManager extends EventEmitter {
 
   private async clientMessage(wid: number, type: string, data: number[]) {
     const atom = await this.s.atom(type);
+    // Resolving the window and its atoms can outlive the initial session check.
+    if (this.checkSession) await this.checkSession();
     this.s.X.SendClientMessage(this.s.root, wid, atom, 32, data);
     await this.s.sync();
   }
@@ -275,8 +277,11 @@ export class WindowManager extends EventEmitter {
     if (await this.hasWindowManager()) {
       await this.clientMessage(wid, '_NET_ACTIVE_WINDOW', [2, 0, 0]);
     } else {
+      if (this.checkSession) await this.checkSession();
       this.s.X.MapWindow(wid);
+      if (this.checkSession) await this.checkSession();
       this.s.X.RaiseWindow(wid);
+      if (this.checkSession) await this.checkSession();
       this.s.X.SetInputFocus(wid, 1, 0);
       await this.s.sync();
     }
@@ -303,10 +308,13 @@ export class WindowManager extends EventEmitter {
   async close(wid: number) {
     if (await this.hasWindowManager()) await this.clientMessage(wid, '_NET_CLOSE_WINDOW', [0, 2]);
     else {
-      const protocols = await getProperty(this.s, wid, 'WM_PROTOCOLS');
+      const atom = await this.s.atom('WM_PROTOCOLS');
+      const protocols = await getProperty(this.s, wid, atom);
       const del = await this.s.atom('WM_DELETE_WINDOW');
-      if (u32list(protocols?.data).includes(del)) {
-        this.s.X.SendClientMessage(wid, wid, await this.s.atom('WM_PROTOCOLS'), 32, [del, 0], 0);
+      const acceptsDelete = u32list(protocols?.data).includes(del);
+      if (this.checkSession) await this.checkSession();
+      if (acceptsDelete) {
+        this.s.X.SendClientMessage(wid, wid, atom, 32, [del, 0], 0);
       } else this.s.X.DestroyWindow(wid);
       await this.s.sync();
     }
@@ -327,6 +335,7 @@ export class WindowManager extends EventEmitter {
     } else {
       const opts: Record<string, number> = {};
       for (const k of ['x', 'y', 'width', 'height'] as const) if (b[k] !== undefined) opts[k] = b[k]!;
+      if (this.checkSession) await this.checkSession();
       this.s.X.ConfigureWindow(wid, opts);
       await this.s.sync();
     }

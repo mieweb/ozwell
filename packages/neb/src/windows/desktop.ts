@@ -65,10 +65,10 @@ export class WindowsDesktop implements DesktopBackend {
     };
   }
 
-  private async readSession(): Promise<DesktopSessionStatus> {
+  private async readSession(fresh = false): Promise<DesktopSessionStatus> {
     if (this.stopped) return { ...this.session, state: 'unavailable', reason: 'Windows desktop stopped' };
     let next: DesktopSessionStatus;
-    try { next = await this.probe(); }
+    try { next = await this.probe({ fresh }); }
     catch { next = { state: 'unknown', session_id: this.session.session_id, session_generation: this.session.session_generation, reason: 'Windows session probe failed' }; }
     if (next.state !== this.session.state || next.session_id !== this.session.session_id || next.session_generation !== this.session.session_generation) {
       this.sessionEpoch++;
@@ -107,7 +107,7 @@ export class WindowsDesktop implements DesktopBackend {
   }
 
   async requireAvailable(): Promise<DesktopSessionStatus> {
-    const session = await this.readSession();
+    const session = await this.readSession(true);
     if (session.state !== 'available') throw new ApiError('target_unavailable', session.reason ?? `Windows desktop session is ${session.state}`, { feature: 'desktop' });
     return session;
   }

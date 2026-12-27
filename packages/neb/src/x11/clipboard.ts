@@ -9,6 +9,12 @@ export interface ClipboardContent {
   image_png_base64?: string;
 }
 
+interface OwnedContent { text?: string; png?: Buffer }
+const asOwned = (content: ClipboardContent): OwnedContent => ({
+  text: content.text,
+  png: content.image_png_base64 ? Buffer.from(content.image_png_base64, 'base64') : undefined,
+});
+
 const READ_TIMEOUT_MS = 2000;
 
 /**
@@ -20,11 +26,11 @@ const READ_TIMEOUT_MS = 2000;
 export class Clipboard extends EventEmitter {
   private win: number;
   generation = 0;
-  private owned: { text?: string; png?: Buffer } | null = null;
+  private owned: OwnedContent | null = null;
   private pending = new Map<number, (ev: any) => void>();
   private propSeq = 0;
 
-  constructor(private s: XSession) {
+  constructor(private s: XSession, private readonly checkSession?: () => Promise<void>) {
     super();
     const X = s.X;
     this.win = s.allocId();
@@ -110,23 +116,42 @@ export class Clipboard extends EventEmitter {
     });
   }
 
-  async write(content: ClipboardContent): Promise<number> {
-    this.owned = {
-      text: content.text,
-      png: content.image_png_base64 ? Buffer.from(content.image_png_base64, 'base64') : undefined,
-    };
-    const owned = this.owned;
-    for (const sel of ['CLIPBOARD', 'PRIMARY']) {
-      if (sel === 'PRIMARY' && owned.text === undefined) continue;
-      this.s.X.SetSelectionOwner(this.win, await this.s.atom(sel), 0);
-    }
+  private notifyOwnedChange() {
+    this.generation++;
+    this.emit('changed', { generation: this.generation, owner_is_self: true });
+  }
+
+  private async claim(owned: OwnedContent): Promise<number> {
+    const selections = [await this.s.atom('CLIPBOARD')];
+    if (owned.text !== undefined) selections.push(await this.s.atom('PRIMARY'));
+    // A lookup can wait on the X server. Publish neither data nor ownership
+    // until the guard succeeds, then dispatch both claims without yielding.
+    if (this.checkSession) await this.checkSession();
+    this.owned = owned;
+    for (const atom of selections) this.s.X.SetSelectionOwner(this.win, atom, 0);
     await this.s.sync();
-    this.owned = owned; // XFIXES event for our own ownership must not clear it
-    if (!this.s.ext.fixes) {
-      this.generation++;
-      this.emit('changed', { generation: this.generation, owner_is_self: true });
-    }
+    if (!this.s.ext.fixes) this.notifyOwnedChange();
     return this.generation;
+  }
+
+  async write(content: ClipboardContent): Promise<number> {
+    return this.claim(asOwned(content));
+  }
+
+  async withTemporaryText(text: string, paste: () => Promise<void>) {
+    const previous = await this.read().catch(() => null);
+    const temporary = { text };
+    try {
+      await this.claim(temporary);
+      await paste();
+    } finally {
+      // Cleanup may run while locked. Only restore what we replaced locally,
+      // without reclaiming a selection or overwriting a more recent copy.
+      if (this.owned === temporary && previous && (previous.text !== undefined || previous.image_png_base64)) {
+        this.owned = asOwned(previous);
+        this.notifyOwnedChange();
+      }
+    }
   }
 
   private convert(selection: number, target: number): Promise<{ type: number; data: Buffer } | null> {

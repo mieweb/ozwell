@@ -7,7 +7,7 @@ import { parsePrincipal } from '../presence/index.js';
 import type { ImageFormat } from '../image.js';
 import { getTheme, setTheme, type ColorScheme } from '../theme.js';
 import { bounds, errors, feature, inputResult, media, obj, point, prop, record, updateStatus, windowRef } from './schemas.js';
-import { sessionInfo } from '../device/session-info.js';
+import { requireDesktop, sessionInfo } from '../device/session-info.js';
 
 const themeState = record('The desktop color scheme', {
   scheme: prop('string', 'GTK, window and panel theme in use: light (Adwaita, Greybird) or dark (Adwaita-dark, Greybird-dark)', { enum: ['light', 'dark'] }),
@@ -221,7 +221,8 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
   }, async (req) => {
     if (desktop.kind !== 'x11') throw unsupported('theme', 'Desktop theme APIs require the X11 backend');
     const b = req.body as { scheme: ColorScheme; if_unset?: boolean };
-    const state = await setTheme(b.scheme, config.display, b.if_unset);
+    const checkSession = config.service === 'neb' ? () => requireDesktop(ctx) : undefined;
+    const state = await setTheme(b.scheme, config.display, b.if_unset, checkSession);
     desktop.bus.publish('desktop.theme', state);
     return state;
   });

@@ -6,6 +6,7 @@ import { sessionInfo } from '../../src/device/session-info.js';
 import type { DesktopSessionStatus } from '../../src/session.js';
 import { ApiError } from '../../src/errors.js';
 import { WindowsDesktop, windowsWindowId } from '../../src/windows/desktop.js';
+import { createWindowsSessionProbe, type WindowsSessionProbe } from '../../src/windows/session.js';
 import { WindowsA11y, windowsRole } from '../../src/windows/a11y.js';
 import { WindowsConnectionError, type WindowsClient, type WindowInfo, type WindowStateOutput } from '../../src/windows/driver.js';
 
@@ -16,7 +17,7 @@ afterEach(async () => {
   await Promise.all(desktops.splice(0).map(desktop => desktop.stop()));
 });
 
-async function fixture(initial: DesktopSessionStatus['state'] = 'available') {
+async function fixture(initial: DesktopSessionStatus['state'] = 'available', sessionProbe?: WindowsSessionProbe) {
   const image = await sharp({ create: { width: 200, height: 100, channels: 3, background: '#cccccc' } }).png().toBuffer();
   // This HWND exceeds Number.MAX_SAFE_INTEGER. No SDK input may round it.
   const window: WindowInfo = { windowId: 9007199254740993n, pid: 100, appName: 'Fixture', title: 'Test document', bounds: { x: 10, y: 5, width: 40, height: 20 }, isOnScreen: true };
@@ -38,13 +39,42 @@ async function fixture(initial: DesktopSessionStatus['state'] = 'available') {
   } satisfies WindowsClient;
   const session: DesktopSessionStatus = { state: initial, session_id: 'windows:3', session_generation: 'SID:3:logon1', user: { id: 'S-1-5-21-1001', name: 'Fixture' } };
   const probe = vi.fn(async () => ({ ...session }));
-  const desktop = new WindowsDesktop(log, client, probe);
+  const desktop = new WindowsDesktop(log, client, sessionProbe ?? probe);
   desktops.push(desktop);
   await desktop.start();
   return { desktop, client, probe, session, window, state };
 }
 
 describe('Windows native desktop', () => {
+  it.each(['dispatch', 'readback'] as const)('does not use an older heartbeat to authorize %s after a lock', async boundary => {
+    const evidence = { sessionId: 3, sid: 'S-1-5-21-123-1001', name: 'fixture', logonTime: '123', connectionState: 0, flags: 1, inputDesktop: 'Default' };
+    const query = vi.fn(async () => ({ ...evidence }));
+    const probe = createWindowsSessionProbe({ platform: 'win32', query });
+    const { desktop, client } = await fixture('available', probe);
+    let reply!: () => void;
+    let heartbeat!: Promise<DesktopSessionStatus>;
+    const lockDuringHeartbeat = () => {
+      const sampled = { ...evidence };
+      query.mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve(sampled); }));
+      heartbeat = desktop.sessionStatus();
+      evidence.flags = 0;
+    };
+    if (boundary === 'dispatch') lockDuringHeartbeat();
+    else client.clipboardRead.mockImplementationOnce(async () => {
+      lockDuringHeartbeat();
+      return { text: 'private' };
+    });
+    const result = boundary === 'dispatch' ? desktop.dispatch(driver => driver.click(1, 1)) : desktop.ctl().clipboard.read();
+    // Let the final guard reach the still-pending heartbeat before its reply arrives.
+    await new Promise(resolve => setImmediate(resolve));
+    reply();
+    expect((await heartbeat).state).toBe('available');
+    await expect(result).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(client.click).not.toHaveBeenCalled();
+    expect(client.clipboardRead).toHaveBeenCalledTimes(boundary === 'readback' ? 1 : 0);
+    expect(desktop.status().display.connected).toBe(false);
+  });
+
   it('discards window titles when the session locks during a native read', async () => {
     const { desktop, client, session, window } = await fixture();
     client.windows.mockImplementationOnce(async () => {

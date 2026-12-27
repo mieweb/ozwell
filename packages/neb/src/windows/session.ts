@@ -101,7 +101,7 @@ export function windowsSessionStatus(evidence: WindowsSessionEvidence): DesktopS
   return { ...base, state: 'available' };
 }
 
-export type WindowsSessionProbe = (() => Promise<DesktopSessionStatus>) & { close?: () => Promise<void> };
+export type WindowsSessionProbe = ((options?: { fresh?: boolean }) => Promise<DesktopSessionStatus>) & { close?: () => Promise<void> };
 
 /** Keep the read-only Win32 helper warm; recompiling Add-Type per input step is prohibitively slow. */
 class SessionReader {
@@ -116,8 +116,9 @@ class SessionReader {
     this.buffer = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (text: string) => {
+      if (this.child !== child) return;
       this.buffer += text;
-      if (this.buffer.length > 64 * 1024) { this.fail(new Error('Windows session probe response too large')); child.kill(); return; }
+      if (this.buffer.length > 64 * 1024) { this.discard(child, new Error('Windows session probe response too large')); return; }
       let newline: number;
       while ((newline = this.buffer.indexOf('\n')) !== -1) {
         const line = this.buffer.slice(0, newline).trim().replace(/^\uFEFF/, '');
@@ -132,11 +133,11 @@ class SessionReader {
     });
     // Drain diagnostics without exposing PowerShell output or growing a buffer.
     child.stderr.resume();
-    child.on('error', error => { if (this.child === child) this.fail(error); });
+    child.on('error', error => this.discard(child, error));
     child.on('close', () => {
       if (this.child === child) { this.child = undefined; this.fail(new Error('Windows session probe closed')); }
     });
-    child.stdin.on('error', error => { if (this.child === child) this.fail(error); });
+    child.stdin.on('error', error => this.discard(child, error));
     return child;
   }
 
@@ -146,10 +147,19 @@ class SessionReader {
     if (waiting) { clearTimeout(waiting.timer); waiting.reject(error); }
   }
 
+  private discard(child: ChildProcessWithoutNullStreams, error: Error) {
+    // The next query may start before this helper closes. Its late output
+    // must never satisfy a new waiter.
+    if (this.child !== child) return;
+    this.child = undefined;
+    this.fail(error);
+    child.kill();
+  }
+
   query(): Promise<WindowsSessionEvidence> {
     return new Promise((resolve, reject) => {
       const child = this.start();
-      const timer = setTimeout(() => { this.fail(new Error('Windows session probe timed out')); child.kill(); }, 10_000);
+      const timer = setTimeout(() => this.discard(child, new Error('Windows session probe timed out')), 10_000);
       this.waiting = { resolve, reject, timer };
       child.stdin.write('probe\n');
     });
@@ -174,8 +184,11 @@ export function createWindowsSessionProbe(options: {
   query?: () => Promise<WindowsSessionEvidence>;
 } = {}): WindowsSessionProbe {
   let pending: Promise<DesktopSessionStatus> | undefined;
+  let generation = 0;
+  const stopped: DesktopSessionStatus = { state: 'unavailable', session_id: 'windows:unknown', session_generation: 'unknown', reason: 'Windows session probe stopped' };
   const reader = new SessionReader();
-  const probe: WindowsSessionProbe = () => {
+  const sample = (expected: number): Promise<DesktopSessionStatus> => {
+    if (expected !== generation) return Promise.resolve(stopped);
     if (pending) return pending;
     pending = (async () => {
       if ((options.platform ?? process.platform) !== 'win32') return {
@@ -183,7 +196,7 @@ export function createWindowsSessionProbe(options: {
       };
       try {
         const evidence = await (options.query ?? (() => reader.query()))();
-        return windowsSessionStatus(evidence);
+        return expected === generation ? windowsSessionStatus(evidence) : stopped;
       } catch {
         return { state: 'unknown' as const, session_id: 'windows:unknown', session_generation: 'unknown', reason: 'Windows session probe failed; desktop access is denied until it can be verified' };
       }
@@ -192,6 +205,16 @@ export function createWindowsSessionProbe(options: {
     void result.finally(() => { if (pending === result) pending = undefined; });
     return result;
   };
-  probe.close = () => reader.close();
+  // An in-flight heartbeat can already have sampled an unlocked session.
+  // Checks queued behind it can share the next query, never the older reply.
+  const probe: WindowsSessionProbe = ({ fresh } = {}) => {
+    const expected = generation;
+    return fresh && pending ? pending.then(() => sample(expected)) : sample(expected);
+  };
+  probe.close = () => {
+    generation++;
+    pending = undefined;
+    return reader.close();
+  };
   return probe;
 }
