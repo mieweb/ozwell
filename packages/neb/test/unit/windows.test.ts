@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import pino from 'pino';
 import sharp from 'sharp';
+import { defaults } from '../../src/config.js';
+import { sessionInfo } from '../../src/device/session-info.js';
 import type { DesktopSessionStatus } from '../../src/session.js';
 import { ApiError } from '../../src/errors.js';
 import { WindowsDesktop, windowsWindowId } from '../../src/windows/desktop.js';
@@ -9,7 +11,10 @@ import { WindowsConnectionError, type WindowsClient, type WindowInfo, type Windo
 
 const log = pino({ level: 'silent' });
 const desktops: WindowsDesktop[] = [];
-afterEach(async () => { await Promise.all(desktops.splice(0).map(desktop => desktop.stop())); });
+afterEach(async () => {
+  vi.useRealTimers();
+  await Promise.all(desktops.splice(0).map(desktop => desktop.stop()));
+});
 
 async function fixture(initial: DesktopSessionStatus['state'] = 'available') {
   const image = await sharp({ create: { width: 200, height: 100, channels: 3, background: '#cccccc' } }).png().toBuffer();
@@ -40,6 +45,31 @@ async function fixture(initial: DesktopSessionStatus['state'] = 'available') {
 }
 
 describe('Windows native desktop', () => {
+  it('discards window titles when the session locks during a native read', async () => {
+    const { desktop, client, session, window } = await fixture();
+    client.windows.mockImplementationOnce(async () => {
+      session.state = 'locked';
+      return [window];
+    });
+    await expect(desktop.ctl().windows.list()).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(client.windows).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['logon change', 'lock and unlock'])('discards clipboard data read across a %s without replay', async change => {
+    const { desktop, client, session } = await fixture();
+    client.clipboardRead.mockImplementationOnce(async () => {
+      if (change === 'logon change') session.session_generation = 'logon2';
+      else {
+        session.state = 'locked';
+        await desktop.sessionStatus();
+        session.state = 'available';
+      }
+      return { text: 'private' };
+    });
+    await expect(desktop.ctl().clipboard.read()).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(client.clipboardRead).toHaveBeenCalledTimes(1);
+  });
+
   it('maps resized screenshots into physical pixels without applying DPI scale twice', async () => {
     const { desktop, client } = await fixture();
     const capture = await desktop.screenshot({ max_dimension: 100 });
@@ -82,10 +112,11 @@ describe('Windows native desktop', () => {
   });
 
   it.each(['click', 'move', 'scroll'] as const)('blocks %s when the logon changes after resolving screenshot coordinates', async action => {
-    const { desktop, client, session } = await fixture();
+    const { desktop, client, session, probe } = await fixture();
     const { entry } = await desktop.screenshot();
     client.cursor.mockImplementationOnce(async () => {
-      session.session_generation = 'SID:3:logon2';
+      // The cursor read completes in the original login. The next probe is at dispatch.
+      probe.mockResolvedValueOnce({ ...session }).mockImplementationOnce(async () => ({ ...session, session_generation: 'logon2' }));
       return { x: 0, y: 0 };
     });
     await expect(desktop.pointerAction({ action, x: 10, y: 5, screenshot_id: entry.id })).rejects.toMatchObject({ reason: 'stale_geometry' });
@@ -115,6 +146,84 @@ describe('Windows native desktop', () => {
     await expect(desktop.ctl().windows.close(1)).rejects.toMatchObject({ reason: 'feature_unsupported' });
     await expect(desktop.pointerAction({ action: 'click', delivery: 'background', x: 1, y: 1 })).rejects.toMatchObject({ reason: 'would_require_activation' });
     await expect(desktop.pointerAction({ action: 'drag' })).rejects.toMatchObject({ reason: 'feature_unsupported' });
+  });
+
+  it.each(['new PID', 'observed disappearance'])('rejects a screenshot click after HWND reuse with unchanged bounds (%s)', async change => {
+    const { desktop, client, window } = await fixture();
+    const { entry } = await desktop.screenshot({ window: '0x20000000000001' });
+    if (change === 'new PID') window.pid = 101;
+    else {
+      client.windows.mockResolvedValueOnce([]);
+      await desktop.ctl().windows.list();
+    }
+    await expect(desktop.pointerAction({ action: 'click', x: 1, y: 1, screenshot_id: entry.id })).rejects.toMatchObject({ reason: 'stale_geometry' });
+    expect(client.click).not.toHaveBeenCalled();
+  });
+
+  it('discards a window crop if the HWND changes owner during capture', async () => {
+    const { desktop, client, window } = await fixture();
+    const capture = client.capture.getMockImplementation()!;
+    client.capture.mockImplementationOnce(async () => { window.pid = 101; return capture(); });
+    await expect(desktop.screenshot({ window: '0x20000000000001' })).rejects.toMatchObject({ reason: 'stale_geometry' });
+  });
+
+  it('recovers inventory and health on concurrent status polls after unlock without any input', async () => {
+    const { desktop, client, session } = await fixture('locked');
+    const config = defaults('neb');
+    session.state = 'available';
+    await sessionInfo({ desktop, config: { ...config, sharedAssets: ['shell'] } });
+    expect(client.start).not.toHaveBeenCalled();
+    const polls = await Promise.all([sessionInfo({ desktop, config }), sessionInfo({ desktop, config })]);
+    expect(polls.map(status => status.desktop_available)).toEqual([true, true]);
+    expect(desktop.status().display.connected).toBe(true);
+    await desktop.sessionStatus();
+    expect(client.start).toHaveBeenCalledTimes(1);
+    expect(client.screen).toHaveBeenCalledTimes(1);
+    expect(client.type).not.toHaveBeenCalled();
+    expect(client.capture).not.toHaveBeenCalled();
+  });
+
+  it('bounds status recovery, coalesces a stalled refresh and rejects a late result after relocking', async () => {
+    const { desktop, client, session } = await fixture('locked');
+    vi.useFakeTimers();
+    let release!: () => void;
+    client.screen.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return { width: 200, height: 100, scale: 1 };
+    });
+    session.state = 'available';
+    const poll = desktop.sessionStatus();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await poll).toMatchObject({ state: 'unavailable' });
+    expect(await desktop.sessionStatus()).toMatchObject({ state: 'unavailable' });
+    expect(client.screen).toHaveBeenCalledTimes(1);
+    session.state = 'locked';
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop.status().display.connected).toBe(false);
+    session.state = 'available';
+    expect(await desktop.sessionStatus()).toMatchObject({ state: 'available' });
+    expect(desktop.status().display.connected).toBe(true);
+  });
+
+  it('does not restart a stopped probe when a readiness check finishes late', async () => {
+    const { desktop, client, session, probe } = await fixture('locked');
+    vi.useFakeTimers();
+    let release!: () => void;
+    client.screen.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return { width: 200, height: 100, scale: 1 };
+    });
+    session.state = 'available';
+    const poll = desktop.sessionStatus();
+    await vi.advanceTimersByTimeAsync(3000);
+    await poll;
+    await desktop.stop();
+    probe.mockClear();
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(probe).not.toHaveBeenCalled();
+    expect(desktop.status().display.connected).toBe(false);
   });
 
   it('keeps diagnostics available at locked startup and recovers only after verified availability', async () => {
@@ -162,6 +271,66 @@ describe('Windows native desktop', () => {
     expect(client.type).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects an available-to-available session change during the initial pointer lookup', async () => {
+    const { desktop, client, session } = await fixture();
+    client.screen.mockImplementationOnce(async () => {
+      session.session_generation = 'logon2';
+      return { width: 200, height: 100, scale: 1 };
+    });
+    await expect(desktop.pointerAction({ action: 'click', x: 1, y: 1 })).rejects.toMatchObject({ reason: 'stale_geometry' });
+    expect(client.click).not.toHaveBeenCalled();
+  });
+
+  it('does not rebind queued keystrokes to another available logon', async () => {
+    const { desktop, client, session } = await fixture();
+    const earlier = desktop.runInput(async () => {
+      session.session_generation = 'logon2';
+      await desktop.sessionStatus();
+    });
+    const queued = desktop.keyboardAction({ action: 'type', text: 'private' });
+    await earlier;
+    await expect(queued).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(client.type).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the native session after driver initialization before dispatch', async () => {
+    const { desktop, client, session } = await fixture('locked');
+    session.state = 'available';
+    client.start.mockImplementationOnce(async () => { session.session_generation = 'logon2'; });
+    await expect(desktop.ctl().clipboard.write({ text: 'private' })).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(client.clipboardWrite).not.toHaveBeenCalled();
+  });
+
+  it('does not type into a replacement session detected by the final input probe', async () => {
+    const { desktop, client, probe, session } = await fixture();
+    client.cursor.mockImplementationOnce(async () => {
+      probe.mockResolvedValueOnce({ ...session }).mockImplementationOnce(async () => ({ ...session, session_generation: 'logon2' }));
+      return { x: 0, y: 0 };
+    });
+    await expect(desktop.keyboardAction({ action: 'type', text: 'private' })).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(client.type).not.toHaveBeenCalled();
+  });
+
+  it.each(['press', 'hotkey'] as const)('stops a repeated %s on session change between keys', async action => {
+    const { desktop, client, session } = await fixture();
+    vi.useFakeTimers();
+    const result = desktop.keyboardAction({ action, key: 'a', repeat: 2, delay_ms: 50 });
+    const rejected = expect(result).rejects.toMatchObject({ reason: 'target_unavailable' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client[action]).toHaveBeenCalledTimes(1);
+    session.session_generation = 'logon2';
+    await vi.advanceTimersByTimeAsync(50);
+    await rejected;
+    expect(client[action]).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops diagonal scrolling if the session changes between native axis commands', async () => {
+    const { desktop, client, session } = await fixture();
+    client.scroll.mockImplementationOnce(async () => { session.session_generation = 'logon2'; });
+    await expect(desktop.pointerAction({ action: 'scroll', x: 1, y: 1, dx: 1, dy: 1 })).rejects.toMatchObject({ reason: 'stale_geometry' });
+    expect(client.scroll).toHaveBeenCalledExactlyOnceWith(1, 1, 1, 0);
+  });
+
   it('does not retry a disconnected mutation; a later call may reconnect', async () => {
     const { desktop, client } = await fixture();
     client.click.mockRejectedValueOnce(new WindowsConnectionError('completion unknown', 'input'));
@@ -175,6 +344,19 @@ describe('Windows native desktop', () => {
 });
 
 describe('Windows UI Automation snapshots', () => {
+  it.each(['window lookup', 'final probe'])('rejects an old token if the session changes during the %s', async step => {
+    const { desktop, client, session, probe, window } = await fixture();
+    const a11y = new WindowsA11y('auto', log, desktop);
+    const tree = await a11y.tree();
+    client.windows.mockImplementationOnce(async () => {
+      if (step === 'window lookup') session.session_generation = 'logon2';
+      else probe.mockResolvedValueOnce({ ...session }).mockImplementationOnce(async () => ({ ...session, session_generation: 'logon2' }));
+      return [window];
+    });
+    await expect(a11y.act(tree.snapshot_id, tree.nodes[1].element_id, 'press')).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    expect(client.pressElement).not.toHaveBeenCalled();
+  });
+
   it('normalizes UIA roles and uses exact token, HWND, PID and native snapshot', async () => {
     const { desktop, client, window } = await fixture();
     const a11y = new WindowsA11y('auto', log, desktop);

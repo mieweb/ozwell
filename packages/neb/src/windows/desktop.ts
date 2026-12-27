@@ -3,16 +3,17 @@ import type { Logger } from 'pino';
 import type { DesktopBackend, DesktopStatus, WindowController, ClipboardController } from '../backend.js';
 import type { DesktopSessionStatus } from '../session.js';
 import type { ScreenshotOptions, ScreenshotResult, PointerRequest, KeyboardRequest, InputResult } from '../desktop.js';
-import type { Bounds, WindowInfo } from '../x11/windows.js';
+import type { WindowInfo } from '../x11/windows.js';
 import type { ClipboardContent } from '../x11/clipboard.js';
-import { ScreenshotRegistry, fitSize, resolvePoint } from '../coords.js';
+import { ScreenshotRegistry, checkScreenshotWindow, fitSize, resolvePoint, screenshotWindow, type ScreenshotWindow } from '../coords.js';
 import { CONTENT_TYPES } from '../image.js';
 import { ApiError, unsupported } from '../errors.js';
 import { EventBus, Presence, type Principal } from '../presence/index.js';
-import { SdkWindowsClient, WindowsConnectionError, type WindowsClient, type WindowInfo as NativeWindow } from './driver.js';
+import { SdkWindowsClient, validateWindowsScroll, WindowsConnectionError, type WindowsClient, type WindowInfo as NativeWindow } from './driver.js';
 import { createWindowsSessionProbe, type WindowsSessionProbe } from './session.js';
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+interface SessionGuard { epoch: number; stale?: 'stale_geometry' | 'stale_snapshot' }
 const hex = (id: bigint) => `0x${id.toString(16)}`;
 export function windowsWindowId(id: string | number | bigint): bigint {
   if (typeof id === 'number' && (!Number.isSafeInteger(id) || id <= 0)) throw new ApiError('invalid_request', 'Windows window IDs must be exact positive integers or hexadecimal strings');
@@ -31,6 +32,8 @@ export class WindowsDesktop implements DesktopBackend {
   readonly presence = new Presence(this.bus);
   readonly registry = new ScreenshotRegistry();
   private connected = false;
+  private stopped = false;
+  private recovery?: Promise<void>;
   private lastError: string | null = 'Windows desktop has not connected';
   private geometry = { width: 0, height: 0, scale: 1 };
   private geometryEpoch = 0;
@@ -61,11 +64,12 @@ export class WindowsDesktop implements DesktopBackend {
     };
   }
 
-  async sessionStatus(): Promise<DesktopSessionStatus> {
+  private async readSession(): Promise<DesktopSessionStatus> {
+    if (this.stopped) return { ...this.session, state: 'unavailable', reason: 'Windows desktop stopped' };
     let next: DesktopSessionStatus;
     try { next = await this.probe(); }
     catch { next = { state: 'unknown', session_id: this.session.session_id, session_generation: this.session.session_generation, reason: 'Windows session probe failed' }; }
-    if (next.state !== this.session.state || next.session_generation !== this.session.session_generation) {
+    if (next.state !== this.session.state || next.session_id !== this.session.session_id || next.session_generation !== this.session.session_generation) {
       this.sessionEpoch++;
       this.geometryEpoch++;
       this.bus.publish('session.changed', next);
@@ -75,17 +79,41 @@ export class WindowsDesktop implements DesktopBackend {
     return { ...next, ...(next.user ? { user: { ...next.user } } : {}) };
   }
 
+  async sessionStatus(): Promise<DesktopSessionStatus> {
+    const session = await this.readSession();
+    if (session.state !== 'available' || (this.connected && this.geometry.width > 0)) return session;
+    // A locked startup has no driver or geometry. Share one read-only refresh
+    // across status probes, even if the driver outlives the heartbeat deadline.
+    if (!this.recovery) {
+      let timer: NodeJS.Timeout;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Windows desktop readiness check timed out')), 3000);
+      });
+      const refresh = this.refresh({ epoch: this.sessionEpoch }).finally(() => {
+        clearTimeout(timer);
+        this.recovery = undefined;
+      });
+      this.recovery = Promise.race([refresh, timeout]);
+    }
+    try { await this.recovery; }
+    catch (error) {
+      if (this.session.state === 'available') {
+        this.lastError = error instanceof Error ? error.message : String(error);
+        return { ...this.session, state: 'unavailable', reason: this.lastError };
+      }
+    }
+    return { ...this.session };
+  }
+
   async requireAvailable(): Promise<DesktopSessionStatus> {
-    const session = await this.sessionStatus();
+    const session = await this.readSession();
     if (session.state !== 'available') throw new ApiError('target_unavailable', session.reason ?? `Windows desktop session is ${session.state}`, { feature: 'desktop' });
     return session;
   }
 
   async start() {
+    this.stopped = false;
     try {
-      await this.requireAvailable();
-      await this.driver.start();
-      this.connected = true;
       await this.refresh();
       this.lastError = null;
       this.bus.publish('display.connected', { width: this.geometry.width, height: this.geometry.height });
@@ -96,19 +124,50 @@ export class WindowsDesktop implements DesktopBackend {
   }
 
   async stop() {
+    // A timed-out readiness check can still be inside the native driver.
+    // Prevent its eventual result from reconnecting or restarting the probe.
+    this.stopped = true;
+    this.sessionEpoch++;
+    this.geometryEpoch++;
     await this.queue.catch(() => undefined);
     this.presence.dispose();
     try { await this.driver.stop(); }
     finally { await this.probe.close?.(); this.connected = false; }
   }
 
-  async nativeCall<T>(operation: (client: WindowsClient) => Promise<T>): Promise<T> {
+  async nativeCall<T>(operation: (client: WindowsClient) => Promise<T>, guard?: SessionGuard): Promise<T> {
+    return this.callDriver(operation, 'read', guard);
+  }
+
+  async dispatch<T>(operation: (client: WindowsClient) => Promise<T>, guard?: SessionGuard): Promise<T> {
+    return this.callDriver(operation, 'write', guard);
+  }
+
+  private requireEpoch(guard: SessionGuard) {
+    if (this.stopped || this.sessionEpoch !== guard.epoch) throw new ApiError(guard.stale ?? 'target_unavailable', 'The Windows session changed; inspect current state before retrying', { feature: 'desktop' });
+  }
+
+  private async callDriver<T>(operation: (client: WindowsClient) => Promise<T>, kind: 'read' | 'write', guard?: SessionGuard): Promise<T> {
     await this.requireAvailable();
+    const expected = guard ?? { epoch: this.sessionEpoch };
     try {
-      if (!this.connected) await this.driver.start();
+      if (!this.connected) {
+        this.requireEpoch(expected);
+        await this.driver.start();
+        await this.requireAvailable();
+      }
+      this.requireEpoch(expected);
       const result = await operation(this.driver);
-      this.connected = true;
-      this.lastError = null;
+      // Never release observations from an old session. Writes may already
+      // have taken effect, so do not turn them into a retryable read failure.
+      if (kind === 'read') {
+        await this.requireAvailable();
+        this.requireEpoch(expected);
+      }
+      if (expected.epoch === this.sessionEpoch) {
+        this.connected = true;
+        this.lastError = null;
+      }
       return result;
     } catch (error) {
       if (error instanceof WindowsConnectionError) {
@@ -127,6 +186,16 @@ export class WindowsDesktop implements DesktopBackend {
     this.queue = result.catch(() => undefined);
     return result;
   }
+
+  private runSessionInput<T>(operation: (guard: SessionGuard) => Promise<T>, stale?: SessionGuard['stale']) {
+    // Pin an already verified session before waiting in the input queue. A
+    // previously locked desktop needs a fresh available probe on first use.
+    const epoch = this.session.state === 'available' ? this.sessionEpoch : undefined;
+    return this.runInput(async () => {
+      if (epoch === undefined) await this.requireAvailable();
+      return operation({ epoch: epoch ?? this.sessionEpoch, stale });
+    });
+  }
   async accessibilityAvailable() { return this.nativeCall(async () => true); }
   private requireGeometryEpoch(expected: number) {
     // The epoch also advances on an observed lock, logon change or disconnect.
@@ -140,8 +209,8 @@ export class WindowsDesktop implements DesktopBackend {
       this.bus.publish('display.geometry', { width, height, geometry_epoch: this.geometryEpoch });
     }
   }
-  private async refresh() {
-    const screen = await this.nativeCall(client => client.screen());
+  private async refresh(guard?: SessionGuard) {
+    const screen = await this.nativeCall(client => client.screen(), guard);
     this.updateGeometry(screen.width, screen.height, screen.scale);
   }
 
@@ -174,14 +243,14 @@ export class WindowsDesktop implements DesktopBackend {
   async screenshot(options: ScreenshotOptions = {}): Promise<ScreenshotResult> {
     if (options.cursor || options.ocr) throw unsupported('screenshot', 'Cursor capture and OCR are not implemented in the Windows backend');
     await this.requireAvailable();
+    const guard: SessionGuard = { epoch: this.sessionEpoch, stale: 'stale_geometry' };
     const startingEpoch = this.geometryEpoch;
-    let window: { wid: number; bounds: Bounds } | undefined;
+    let window: ScreenshotWindow | undefined;
     if (options.window) {
       const wid = await this.windows.resolve(options.window);
-      window = { wid, bounds: await this.windows.bounds(wid) };
+      window = screenshotWindow(wid, this.windowInfo(await this.windowForHandle(wid, guard)));
     }
-    const capture = await this.nativeCall(client => client.capture());
-    await this.requireAvailable();
+    const capture = await this.nativeCall(client => client.capture(), guard);
     this.requireGeometryEpoch(startingEpoch);
     this.updateGeometry(capture.screenWidth, capture.screenHeight);
     const geometryEpoch = this.geometryEpoch;
@@ -189,8 +258,8 @@ export class WindowsDesktop implements DesktopBackend {
     const root = { width: capture.screenWidth, height: capture.screenHeight };
     let region = options.region ?? { x: 0, y: 0, w: root.width, h: root.height };
     if (window) {
-      const bounds = await this.windows.bounds(window.wid);
-      if (bounds.x !== window.bounds.x || bounds.y !== window.bounds.y || bounds.width !== window.bounds.width || bounds.height !== window.bounds.height) throw new ApiError('stale_geometry', 'window moved during capture; take a new screenshot');
+      checkScreenshotWindow(window, this.windowInfo(await this.windowForHandle(window.wid, guard)));
+      const { bounds } = window;
       region = { x: bounds.x, y: bounds.y, w: bounds.width, h: bounds.height };
     }
     if (![region.x, region.y, region.w, region.h].every(Number.isFinite) || region.x < 0 || region.y < 0 || region.w <= 0 || region.h <= 0 || region.x + region.w > root.width || region.y + region.h > root.height) throw new ApiError('invalid_request', 'capture region must fit entirely on the primary display');
@@ -209,8 +278,8 @@ export class WindowsDesktop implements DesktopBackend {
     return { data, contentType: CONTENT_TYPES[format], format, entry };
   }
 
-  private async nativeWindows() {
-    const windows = await this.nativeCall(client => client.windows());
+  private async nativeWindows(guard?: SessionGuard) {
+    const windows = await this.nativeCall(client => client.windows(), guard);
     const present = new Set<bigint>();
     for (const window of windows) {
       const id = windowsWindowId(window.windowId);
@@ -223,15 +292,15 @@ export class WindowsDesktop implements DesktopBackend {
     for (const [id, entry] of this.identities) if (!present.has(id)) entry.present = false;
     return windows;
   }
-  async nativeWindow(id: bigint): Promise<NativeWindow> {
-    const window = (await this.nativeWindows()).find(window => window.windowId === id);
+  async nativeWindow(id: bigint, guard?: SessionGuard): Promise<NativeWindow> {
+    const window = (await this.nativeWindows(guard)).find(window => window.windowId === id);
     if (!window) throw new ApiError('target_unavailable', `window ${hex(id)} does not exist`);
     return window;
   }
-  private async windowForHandle(handle: number) {
+  private async windowForHandle(handle: number, guard?: SessionGuard) {
     const id = this.handles.get(handle);
     if (id === undefined) throw new ApiError('stale_handle', 'Windows window handle is unknown; list windows again');
-    return this.nativeWindow(id);
+    return this.nativeWindow(id, guard);
   }
   private windowInfo(window: NativeWindow): WindowInfo {
     return { id: hex(window.windowId), epoch: this.identities.get(window.windowId)?.epoch ?? 0, title: window.title, app: window.appName || null, app_instance: null, pid: window.pid ?? null, bounds: { ...window.bounds }, focused: null, minimized: window.minimized ?? false, maximized: null };
@@ -246,7 +315,7 @@ export class WindowsDesktop implements DesktopBackend {
   private async writeClipboard(content: ClipboardContent) {
     if (content.image_png_base64 !== undefined) throw unsupported('clipboard', 'Windows image clipboard is not implemented');
     if (content.text === undefined) throw new ApiError('invalid_request', 'provide clipboard text');
-    await this.nativeCall(client => client.clipboardWrite(content.text!));
+    await this.dispatch(client => client.clipboardWrite(content.text!));
     const generation = ++this.clipboardGeneration;
     this.bus.publish('clipboard.changed', { generation, owner_is_self: true });
     return generation;
@@ -257,12 +326,15 @@ export class WindowsDesktop implements DesktopBackend {
     if (request.x === undefined && request.y === undefined) return null;
     if (request.x === undefined || request.y === undefined || !Number.isFinite(request.x) || !Number.isFinite(request.y)) throw new ApiError('invalid_request', 'provide finite x and y coordinates');
     const window = request.window === undefined ? undefined : await this.windows.resolve(request.window);
-    return resolvePoint({ ...request, x: request.x, y: request.y, window }, { root: this.geometry, geometryEpoch: this.geometryEpoch, registry: this.registry, windowBounds: handle => this.windows.bounds(handle) });
+    return resolvePoint({ ...request, x: request.x, y: request.y, window }, {
+      root: this.geometry, geometryEpoch: this.geometryEpoch, registry: this.registry,
+      windowBounds: handle => this.windows.bounds(handle), windowInfo: handle => this.windows.info(handle),
+    });
   }
   private rejectBackground(delivery?: string) { if (delivery === 'background') throw new ApiError('would_require_activation', 'Windows pointer/keyboard actions target the foreground; use a supported UIA press for background control'); }
-  private async finish(before: { x: number; y: number }, principal: Principal | null): Promise<InputResult> {
+  private async finish(before: { x: number; y: number }, principal: Principal | null, guard: SessionGuard): Promise<InputResult> {
     let cursor: { x: number; y: number };
-    try { cursor = await this.nativeCall(client => client.cursor()); }
+    try { cursor = await this.nativeCall(client => client.cursor(), guard); }
     catch (error) {
       throw new ApiError('target_unavailable', `Windows input may have completed; the subsequent cursor observation failed (completion unknown). Inspect the desktop before retrying: ${error instanceof Error ? error.message : String(error)}`, { feature: 'input' });
     }
@@ -277,49 +349,56 @@ export class WindowsDesktop implements DesktopBackend {
     if (request.action === 'down' || request.action === 'up' || request.action === 'drag' || request.button === 'back' || request.button === 'forward' || request.modifiers?.length || request.duration_ms || request.unit === 'pixel') throw unsupported('input', 'Windows held buttons, drag, extra buttons, modifiers, duration and pixel scroll are not implemented');
     const button = request.button ?? 'left';
     if (request.count !== undefined && (!Number.isInteger(request.count) || request.count < 1 || request.count > 3)) throw new ApiError('invalid_request', 'Windows click count must be between 1 and 3');
-    return this.runInput(async () => {
-      await this.refresh();
+    return this.runSessionInput(async guard => {
+      await this.refresh(guard);
       const geometryEpoch = this.geometryEpoch;
-      const target = await this.point(request), before = await this.nativeCall(client => client.cursor());
+      const before = await this.nativeCall(client => client.cursor(), guard);
+      const target = await this.point(request);
       const point = target ?? before;
       if (point.x < 0 || point.y < 0 || point.x >= this.geometry.width || point.y >= this.geometry.height) throw new ApiError('invalid_request', 'input must target the primary display');
-      await this.nativeCall(client => {
+      const send = (dx = 0, dy = 0) => this.dispatch(client => {
         this.requireGeometryEpoch(geometryEpoch);
         if (request.action === 'move') {
           if (!target) throw new ApiError('invalid_request', 'move requires x and y');
           return client.move(point.x, point.y);
         }
         if (request.action === 'click') return client.click(point.x, point.y, button, request.count ?? 1);
-        if (request.action === 'scroll') return client.scroll(point.x, point.y, request.dx ?? 0, request.dy ?? 0);
+        if (request.action === 'scroll') return client.scroll(point.x, point.y, dx, dy);
         throw new ApiError('invalid_request', `unknown pointer action: ${request.action}`);
-      });
-      return this.finish(before, principal);
-    });
+      }, guard);
+      if (request.action === 'scroll' && request.dx && request.dy) {
+        // The SDK dispatches each axis separately. Validate both before the first command.
+        validateWindowsScroll(request.dx, request.dy);
+        await send(request.dx, 0);
+        await send(0, request.dy);
+      } else await send(request.dx, request.dy);
+      return this.finish(before, principal, guard);
+    }, 'stale_geometry');
   }
   async keyboardAction(request: KeyboardRequest, principal: Principal | null = null): Promise<InputResult> {
     this.rejectBackground(request.delivery);
     if (request.action === 'down' || request.action === 'up' || request.mode === 'paste') throw unsupported('input', 'Windows held keys and explicit clipboard-paste mode are not implemented');
     const repeat = request.repeat ?? 1;
     if (!Number.isInteger(repeat) || repeat < 1 || repeat > 100) throw new ApiError('invalid_request', 'repeat must be an integer between 1 and 100');
-    return this.runInput(async () => {
-      await this.refresh();
-      const before = await this.nativeCall(client => client.cursor());
+    return this.runSessionInput(async guard => {
+      await this.refresh(guard);
+      const before = await this.nativeCall(client => client.cursor(), guard);
       if (request.action === 'type') {
         if (typeof request.text !== 'string') throw new ApiError('invalid_request', 'type requires text');
         if (request.text.length > 100_000) throw new ApiError('limit_exceeded', 'text too long');
         if (request.modifiers?.length || request.delay_ms) throw unsupported('input', 'type modifiers and character delay are unsupported');
-        await this.nativeCall(client => client.type(request.text!));
+        await this.dispatch(client => client.type(request.text!), guard);
       } else if (request.action === 'press' || request.action === 'hotkey') {
         if (request.action === 'press' && !request.key) throw new ApiError('invalid_request', 'press requires key');
         const keys = [...request.modifiers ?? [], ...request.keys ?? (request.key ? [request.key] : [])];
         if (request.action === 'hotkey' && !keys.length) throw new ApiError('invalid_request', 'hotkey requires keys');
         for (let i = 0; i < repeat; i++) {
-          if (request.action === 'press') await this.nativeCall(client => client.press(request.key!, request.modifiers ?? []));
-          else await this.nativeCall(client => client.hotkey(keys));
+          if (request.action === 'press') await this.dispatch(client => client.press(request.key!, request.modifiers ?? []), guard);
+          else await this.dispatch(client => client.hotkey(keys), guard);
           if (request.delay_ms) await sleep(request.delay_ms);
         }
       } else throw new ApiError('invalid_request', `unknown keyboard action: ${request.action}`);
-      return this.finish(before, principal);
+      return this.finish(before, principal, guard);
     });
   }
   async launchApp(_command: string, _args?: string[], _env?: Record<string, string>, _cwd?: string): Promise<{ pid: number }> { throw unsupported('apps', 'Windows native app launch is not implemented; use the separately authorized shell API'); }

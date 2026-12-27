@@ -3,6 +3,7 @@ import type { AccessibilityBackend } from '../backend.js';
 import type { A11yNode, TreeOptions, FindOptions } from '../a11y/atspi.js';
 import { ApiError, unsupported } from '../errors.js';
 import { MacDesktop, macWindowId } from './desktop.js';
+import { CuaConnectionError } from './driver.js';
 import type { WindowElement } from '@trycua/cua-driver';
 
 const ROLES: Record<string, string> = {
@@ -23,7 +24,7 @@ interface Snapshot { id: string; created: number; sessionEpoch: number; elements
 export class MacA11y implements AccessibilityBackend {
   private sequence = 0;
   private snapshots: Snapshot[] = [];
-  private latest = new Map<bigint, string | undefined>();
+  private latest = new Map<bigint, string>();
 
   constructor(private readonly mode: 'auto' | 'on' | 'off', private readonly log: Logger, private readonly desktop: MacDesktop) {}
 
@@ -62,7 +63,7 @@ export class MacA11y implements AccessibilityBackend {
       let truncated = false;
       const windows = options.window
         ? [await this.desktop.nativeWindow(macWindowId(options.window))]
-        : await this.desktop.nativeCall((client) => client.windows());
+        : await this.desktop.nativeCall((client) => client.windows(), snapshot.sessionEpoch);
       for (const window of windows) {
         if (nodes.length >= maxNodes) { truncated = true; break; }
         if (window.pid === undefined) {
@@ -71,14 +72,16 @@ export class MacA11y implements AccessibilityBackend {
         }
         let state;
         try {
-          state = await this.desktop.nativeCall((client) => client.windowState(window.pid!, window.windowId, { maxElements: maxNodes - nodes.length, maxDepth }));
+          state = await this.desktop.nativeCall((client) => client.windowState(window.pid!, window.windowId, { maxElements: maxNodes - nodes.length, maxDepth }), snapshot.sessionEpoch);
         } catch (error) {
-          if (!options.window && error instanceof ApiError && error.reason === 'target_unavailable') { truncated = true; continue; }
+          // A window may close during enumeration. Losing the driver or desktop invalidates the entire observation.
+          if (!options.window && error instanceof ApiError && !(error instanceof CuaConnectionError)
+            && error.reason === 'target_unavailable' && error.feature === 'a11y') { truncated = true; continue; }
           throw error;
         }
         if (state.pid !== window.pid || state.windowId !== window.windowId) throw new ApiError('target_unavailable', 'Cua returned accessibility data for a different window');
         if (state.degraded && !state.elements?.length) throw unsupported('a11y', state.degradedReason ?? 'native accessibility observation is unavailable');
-        this.latest.set(window.windowId, state.snapshotId);
+        this.latest.set(window.windowId, snapshot.id);
         // Cua clamps maxDepth=0 to one. Enforce Ozwell's requested depth at
         // the adapter boundary so omitted descendants also lose action handles.
         const elements = (state.elements ?? []).filter((element) => element.depth <= maxDepth).slice(0, maxNodes - nodes.length);
@@ -100,6 +103,7 @@ export class MacA11y implements AccessibilityBackend {
           });
         }
       }
+      if (this.desktop.desktopSessionEpoch !== snapshot.sessionEpoch) throw new ApiError('stale_snapshot', 'the macOS console session changed; fetch the tree again');
       this.snapshots.push(snapshot);
       while (this.snapshots.length > 8) this.snapshots.shift();
       return { snapshot_id: snapshot.id, truncated, nodes };
@@ -130,12 +134,15 @@ export class MacA11y implements AccessibilityBackend {
       if (snapshot.sessionEpoch !== this.desktop.desktopSessionEpoch) throw new ApiError('stale_snapshot', 'the macOS console session changed; fetch the tree again');
       const element = snapshot.elements.get(elementId);
       if (!element) throw new ApiError('target_unavailable', `element ${elementId} is not in snapshot ${snapshotId}`);
-      if (!element.nativeSnapshotId || this.latest.get(element.windowId) !== element.nativeSnapshotId) throw new ApiError('stale_snapshot', 'the native accessibility snapshot was superseded; fetch the tree again');
+      if (!element.nativeSnapshotId || this.latest.get(element.windowId) !== snapshot.id) throw new ApiError('stale_snapshot', 'the native accessibility snapshot was superseded; fetch the tree again');
       if (action !== 'press' || !element.actions.includes('press') || !element.token) throw unsupported('a11y', `native element does not support action "${action}"; the pilot supports AX press only`);
       const window = await this.desktop.nativeWindow(macWindowId(element.windowId));
       if (window.pid !== element.pid) throw new ApiError('stale_snapshot', 'the owning window process changed; fetch the tree again');
-      await this.desktop.nativeCall((client) => client.pressElement(element.pid, element.windowId, element.token!, element.nativeSnapshotId!), snapshot.sessionEpoch);
-      this.latest.delete(element.windowId);
+      await this.desktop.nativeCall((client) => {
+        // Consume before dispatch. A failed response can still mean the press took effect.
+        this.latest.delete(element.windowId);
+        return client.pressElement(element.pid, element.windowId, element.token!, element.nativeSnapshotId!);
+      }, snapshot.sessionEpoch);
       this.log.debug({ window: String(element.windowId), snapshot: snapshotId }, 'native accessibility press delivered');
       return { ok: true, action: 'press' };
     });

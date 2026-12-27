@@ -37,6 +37,11 @@ export class WindowsConnectionError extends ApiError {
   constructor(message: string, feature: string) { super('target_unavailable', message, { feature }); }
 }
 
+export function validateWindowsScroll(dx: number, dy: number) {
+  if (![dx, dy].every(value => Number.isInteger(value) && Math.abs(value) <= 50))
+    throw new ApiError('invalid_request', 'Windows scroll supports at most 50 integer lines per axis', { feature: 'input' });
+}
+
 export function windowsDriverError(error: unknown, feature = 'windows'): ApiError {
   if (error instanceof ApiError) return error;
   const outer = record(error), inner = record(outer.inner);
@@ -171,7 +176,7 @@ export class SdkWindowsClient implements WindowsClient {
   }
   async move(x: number, y: number) { await this.desktopTool('move_cursor', { x, y }); }
   async scroll(x: number, y: number, dx: number, dy: number) {
-    if (![dx, dy].every(value => Number.isInteger(value) && Math.abs(value) <= 50)) throw new ApiError('invalid_request', 'Windows scroll supports at most 50 integer lines per axis', { feature: 'input' });
+    validateWindowsScroll(dx, dy);
     for (const [value, negative, positive] of [[dx, 'left', 'right'], [dy, 'up', 'down']] as const) {
       if (value) await this.desktopTool('scroll', { x, y, direction: value < 0 ? negative : positive, by: 'line', amount: Math.abs(value) });
     }

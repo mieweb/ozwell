@@ -76,6 +76,14 @@ describe('macOS logical display and screenshot coordinates', () => {
     expect(client.click).not.toHaveBeenCalled();
   });
 
+  it('rejects a new owner of the same window ID and bounds', async () => {
+    const { desktop, client, window } = await fixture();
+    const { entry } = await desktop.screenshot({ window: '42' });
+    window.pid = 101;
+    await expect(desktop.pointerAction({ action: 'click', x: 1, y: 1, screenshot_id: entry.id })).rejects.toMatchObject({ reason: 'stale_geometry' });
+    expect(client.click).not.toHaveBeenCalled();
+  });
+
   it('rejects secondary-display capture and normalized out-of-screen input', async () => {
     const { desktop, client, window } = await fixture();
     window.bounds.x = -20;
@@ -285,6 +293,65 @@ describe('macOS native actions', () => {
 });
 
 describe('macOS AX snapshot integrity', () => {
+  it('skips a closed window only when enumerating the entire desktop', async () => {
+    const { desktop, client, window } = await fixture();
+    const a11y = new MacA11y('auto', log, desktop);
+    const closed = new ApiError('target_unavailable', 'window closed', { feature: 'a11y' });
+    client.windows.mockResolvedValue([{ ...window, windowId: 43n }, window]);
+    client.windowState.mockRejectedValueOnce(closed);
+    const tree = await a11y.tree();
+    expect(tree.truncated).toBe(true);
+    expect(tree.nodes.map(node => node.name)).toEqual(['Example', 'Save']);
+    client.windowState.mockRejectedValueOnce(closed);
+    await expect(a11y.tree({ window: '42' })).rejects.toBe(closed);
+  });
+
+  it('propagates a driver disconnect instead of returning a partial desktop tree', async () => {
+    const { desktop, client, window } = await fixture();
+    const a11y = new MacA11y('auto', log, desktop);
+    client.windows.mockResolvedValue([window, { ...window, windowId: 43n }]);
+    const disconnected = new CuaConnectionError('lost connection', 'a11y', undefined);
+    client.windowState.mockRejectedValueOnce(disconnected);
+    await expect(a11y.tree()).rejects.toBe(disconnected);
+    expect(client.windowState).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a session change during the final window read', async () => {
+    const { desktop, client, session, state } = await fixture();
+    const a11y = new MacA11y('auto', log, desktop);
+    client.windowState.mockImplementationOnce(async () => {
+      session.session_generation = 'login-2';
+      return state;
+    });
+    await expect(a11y.tree()).rejects.toMatchObject({ reason: 'target_unavailable', feature: 'desktop' });
+  });
+
+  it('discards a partial tree when a concurrent session check observes a new login', async () => {
+    const { desktop, client, window, session, state } = await fixture();
+    const a11y = new MacA11y('auto', log, desktop);
+    client.windows.mockResolvedValue([window, { ...window, windowId: 43n }]);
+    client.windowState.mockResolvedValueOnce(state).mockImplementationOnce(async () => {
+      session.session_generation = 'login-2';
+      await desktop.sessionStatus();
+      throw new ApiError('target_unavailable', 'window closed', { feature: 'a11y' });
+    });
+    await expect(a11y.tree()).rejects.toMatchObject({ reason: 'stale_snapshot' });
+  });
+
+  it('stops before reading a second window in a new console session', async () => {
+    const { desktop, client, window, state, session, probeSession } = await fixture();
+    const a11y = new MacA11y('auto', log, desktop);
+    client.windows.mockResolvedValue([window, { ...window, windowId: 43n }]);
+    client.windowState.mockImplementationOnce(async () => {
+      // The post-read check still observes the original login. The next preflight sees the new one.
+      probeSession.mockResolvedValueOnce({ ...session });
+      session.session_generation = 'login-2';
+      return state;
+    }).mockResolvedValueOnce({ ...state, windowId: 43n });
+    await expect(a11y.find({ role: 'button' })).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    expect(client.windowState).toHaveBeenCalledTimes(1);
+  });
+
   it('enforces max_depth=0 locally when the native driver returns depth-one children', async () => {
     const { desktop, client } = await fixture();
     const a11y = new MacA11y('auto', log, desktop);
@@ -314,6 +381,20 @@ describe('macOS AX snapshot integrity', () => {
     expect(client.pressElement).toHaveBeenCalledWith(100, 42n, 'exact-token', 'native1');
     await expect(a11y.act(tree.snapshot_id, tree.nodes[1].element_id, 'press')).rejects.toMatchObject({ reason: 'stale_snapshot' });
     expect(client.click).not.toHaveBeenCalled();
+  });
+
+  it('consumes a press even if dispatch fails and a later read reuses the native snapshot ID', async () => {
+    const { desktop, client } = await fixture();
+    const a11y = new MacA11y('auto', log, desktop);
+    const tree = await a11y.tree({ window: '42' });
+    const press = () => a11y.act(tree.snapshot_id, tree.nodes[1].element_id, 'press');
+    client.pressElement.mockRejectedValueOnce(new ApiError('internal', 'missing action acknowledgement'));
+    await expect(press()).rejects.toMatchObject({ reason: 'internal' });
+    await expect(press()).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    const next = await a11y.tree({ window: '42' });
+    await expect(press()).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    expect(client.pressElement).toHaveBeenCalledTimes(1);
+    await expect(a11y.act(next.snapshot_id, next.nodes[1].element_id, 'press')).resolves.toMatchObject({ ok: true });
   });
 
   it('refuses superseded snapshots, wrong element/snapshot pairs, and changed owning process', async () => {

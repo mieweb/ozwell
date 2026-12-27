@@ -1,12 +1,12 @@
 import type { Logger } from 'pino';
 import { XManager, type XSession } from './x11/connection.js';
 import { InputController, BUTTONS, type ButtonName } from './x11/input.js';
-import { WindowManager, parseWindowId, hexId, type Bounds } from './x11/windows.js';
+import { WindowManager, parseWindowId, hexId } from './x11/windows.js';
 import { Clipboard } from './x11/clipboard.js';
 import { captureRect, compositeCursor, getCursorImage, type Rect } from './x11/capture.js';
 import { listDisplays } from './x11/displays.js';
 import { normalizeModifier, resolveKeysym, isModifierKeysym, type Modifier } from './x11/keymap.js';
-import { ScreenshotRegistry, resolvePoint, fitSize, type Space, type ScreenshotEntry } from './coords.js';
+import { ScreenshotRegistry, checkScreenshotWindow, resolvePoint, fitSize, screenshotWindow, type Space, type ScreenshotEntry, type ScreenshotWindow } from './coords.js';
 import { encodeFrame, CONTENT_TYPES, type ImageFormat } from './image.js';
 import { ocr } from './ocr.js';
 import { ApiError, unsupported } from './errors.js';
@@ -173,11 +173,11 @@ export class Desktop implements DesktopBackend {
     const { s, windows } = this.ctl();
     const format = o.format ?? 'png';
     let region: Rect = o.region ?? { x: 0, y: 0, w: s.width, h: s.height };
-    let window: { wid: number; bounds: Bounds } | undefined;
+    let window: ScreenshotWindow | undefined;
     if (o.window) {
       const wid = await windows.resolve(o.window);
-      const b = await windows.bounds(wid);
-      window = { wid, bounds: b };
+      window = screenshotWindow(wid, await windows.screenshotInfo(wid));
+      const b = window.bounds;
       region = { x: b.x, y: b.y, w: b.width, h: b.height };
     }
     const epoch = s.geometryEpoch;
@@ -188,6 +188,7 @@ export class Desktop implements DesktopBackend {
       if (e instanceof RangeError) throw new ApiError('invalid_request', e.message);
       throw e;
     }
+    if (window) checkScreenshotWindow(window, await windows.screenshotInfo(window.wid));
     if (o.cursor) {
       await withSpan('screenshot.cursor', undefined, async () => {
         const c = await getCursorImage(s).catch(() => null);
@@ -231,6 +232,7 @@ export class Desktop implements DesktopBackend {
         geometryEpoch: ctl.s.geometryEpoch,
         registry: this.registry,
         windowBounds: (wid) => ctl.windows.bounds(wid),
+        windowInfo: (wid) => ctl.windows.screenshotInfo(wid),
       },
     );
   }
@@ -275,13 +277,14 @@ export class Desktop implements DesktopBackend {
     if (req.delivery === 'background') throw new ApiError('would_require_activation', 'X11 input via XTEST is always delivered to the foreground; use accessibility actions for background-safe interaction');
     const ctl = this.ctl();
     if (!ctl.input.available) throw unsupported('input', 'the XTEST extension is not available');
-    const target = await this.point(ctl, req);
     const button = BUTTONS[req.button ?? 'left'];
     if (!button) throw new ApiError('invalid_request', `unknown button: ${req.button}`);
     const mods = this.mods(req.modifiers);
     return withSpan('input.pointer', { 'input.action': req.action, 'input.button': req.button }, () => ctl.input.run(async () => {
       const start = await ctl.input.pointer();
       const before = { active: await ctl.windows.activeId().catch(() => 0), x: start.x, y: start.y };
+      // Resolve window identity after waiting behind any earlier input.
+      const target = await this.point(ctl, req);
       const moveTo = async (pt: { x: number; y: number } | null) => {
         if (!pt) return;
         if (req.duration_ms && req.action === 'move') await this.glide(ctl, await ctl.input.pointer(), pt, req.duration_ms);

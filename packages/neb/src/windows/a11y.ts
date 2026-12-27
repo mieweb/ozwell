@@ -104,9 +104,10 @@ export class WindowsA11y implements AccessibilityBackend {
       if (!element) throw new ApiError('target_unavailable', 'element does not belong to this snapshot');
       if (!element.snapshot || this.latest.get(element.windowId) !== element.snapshot) throw new ApiError('stale_snapshot', 'Windows native snapshot was superseded; fetch the tree again');
       if (action !== 'press' || !element.actions.includes('press') || !element.token) throw unsupported('a11y', `Windows element does not support action "${action}"; token-based press is supported where exposed`);
-      const window = await this.desktop.nativeWindow(element.windowId);
+      const guard = { epoch: snapshot.epoch, stale: 'stale_snapshot' } as const;
+      const window = await this.desktop.nativeWindow(element.windowId, guard);
       if (window.pid !== element.pid) throw new ApiError('stale_snapshot', 'the owning Windows process changed');
-      try { await this.desktop.nativeCall(client => client.pressElement(element.pid, element.windowId, element.token!, element.snapshot!)); }
+      try { await this.desktop.dispatch(client => client.pressElement(element.pid, element.windowId, element.token!, element.snapshot!), guard); }
       finally { this.latest.delete(element.windowId); }
       this.log.debug({ window: String(element.windowId), snapshot: snapshotId }, 'Windows UIA press delivered');
       return { ok: true, action: 'press' };

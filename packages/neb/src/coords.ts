@@ -1,8 +1,21 @@
 import { ulid } from 'ulid';
 import { ApiError } from './errors.js';
-import type { Bounds } from './x11/windows.js';
+import type { Bounds, WindowInfo } from './x11/windows.js';
 
 export type Space = 'screen' | 'window' | 'screenshot' | 'normalized';
+
+type WindowObservation = Pick<WindowInfo, 'epoch' | 'pid' | 'bounds'>;
+export type ScreenshotWindow = WindowObservation & { wid: number };
+
+/** Keep the backend's internal handle (not necessarily the numeric OS id). */
+export function screenshotWindow(wid: number, { epoch, pid, bounds }: WindowObservation): ScreenshotWindow {
+  return { wid, epoch, pid, bounds: { ...bounds } };
+}
+
+export function checkScreenshotWindow(captured: ScreenshotWindow, current: WindowObservation) {
+  if (captured.epoch !== current.epoch || captured.pid !== current.pid || !sameBounds(captured.bounds, current.bounds))
+    throw new ApiError('stale_geometry', 'the window was replaced, moved or resized; take a new screenshot');
+}
 
 export interface ScreenshotEntry {
   id: string;
@@ -14,7 +27,7 @@ export interface ScreenshotEntry {
   nativeSize: { width: number; height: number };
   root: { width: number; height: number };
   geometryEpoch: number;
-  window?: { wid: number; bounds: Bounds };
+  window?: ScreenshotWindow;
   createdAt: number;
 }
 
@@ -48,6 +61,7 @@ export interface ResolveContext {
   geometryEpoch: number;
   registry: ScreenshotRegistry;
   windowBounds?: (wid: number) => Promise<Bounds>;
+  windowInfo?: (wid: number) => Promise<WindowObservation>;
 }
 
 export interface PointInput {
@@ -87,11 +101,10 @@ export async function resolvePoint(p: PointInput, ctx: ResolveContext): Promise<
       const e = ctx.registry.get(p.screenshot_id);
       if (e.geometryEpoch !== ctx.geometryEpoch || e.root.width !== ctx.root.width || e.root.height !== ctx.root.height)
         throw new ApiError('stale_geometry', 'the screen geometry changed since the screenshot was taken');
-      let origin = e.origin;
+      const origin = e.origin;
       if (e.window) {
-        const now = await windowBounds(ctx, e.window.wid);
-        if (!sameBounds(now, e.window.bounds)) throw new ApiError('stale_geometry', 'the window moved or resized since the screenshot was taken');
-        origin = e.origin;
+        if (!ctx.windowInfo) throw new ApiError('stale_geometry', 'cannot verify the captured window identity');
+        checkScreenshotWindow(e.window, await ctx.windowInfo(e.window.wid));
       }
       x = origin.x + p.x * (e.nativeSize.width / e.imageSize.width);
       y = origin.y + p.y * (e.nativeSize.height / e.imageSize.height);

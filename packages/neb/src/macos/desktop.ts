@@ -2,9 +2,9 @@ import sharp from 'sharp';
 import type { Logger } from 'pino';
 import type { DesktopBackend, DesktopStatus, WindowController, ClipboardController } from '../backend.js';
 import type { ScreenshotOptions, ScreenshotResult, PointerRequest, KeyboardRequest, InputResult } from '../desktop.js';
-import type { Bounds, WindowInfo } from '../x11/windows.js';
+import type { WindowInfo } from '../x11/windows.js';
 import type { ClipboardContent } from '../x11/clipboard.js';
-import { ScreenshotRegistry, fitSize, resolvePoint } from '../coords.js';
+import { ScreenshotRegistry, checkScreenshotWindow, fitSize, resolvePoint, screenshotWindow, type ScreenshotWindow } from '../coords.js';
 import { CONTENT_TYPES } from '../image.js';
 import { ApiError, unsupported } from '../errors.js';
 import { EventBus, Presence, type Principal } from '../presence/index.js';
@@ -228,10 +228,10 @@ export class MacDesktop implements DesktopBackend {
     if (options.ocr) throw unsupported('screenshot', 'OCR is not implemented in the macOS pilot');
     this.permission = await this.nativeCall((client) => client.permissions());
     this.requirePermission('screenshot');
-    let window: { wid: number; bounds: Bounds } | undefined;
+    let window: ScreenshotWindow | undefined;
     if (options.window) {
       const wid = await this.windows.resolve(options.window);
-      window = { wid, bounds: await this.windows.bounds(wid) };
+      window = screenshotWindow(wid, await this.windows.info(wid));
     }
     const capture = await this.nativeCall((client) => client.capture());
     this.updateGeometry(capture.screenWidth, capture.screenHeight, capture.width, capture.height);
@@ -239,9 +239,8 @@ export class MacDesktop implements DesktopBackend {
     const root = { width: capture.screenWidth, height: capture.screenHeight };
     let region = options.region ?? { x: 0, y: 0, w: root.width, h: root.height };
     if (window) {
-      const bounds = await this.windows.bounds(window.wid);
-      if (bounds.x !== window.bounds.x || bounds.y !== window.bounds.y || bounds.width !== window.bounds.width || bounds.height !== window.bounds.height)
-        throw new ApiError('stale_geometry', 'window moved or resized during capture; take a new screenshot');
+      checkScreenshotWindow(window, await this.windows.info(window.wid));
+      const { bounds } = window;
       region = { x: bounds.x, y: bounds.y, w: bounds.width, h: bounds.height };
     }
     if (![region.x, region.y, region.w, region.h].every(Number.isFinite) || region.x < 0 || region.y < 0 || region.w <= 0 || region.h <= 0 || region.x + region.w > root.width || region.y + region.h > root.height)
@@ -327,6 +326,7 @@ export class MacDesktop implements DesktopBackend {
     return resolvePoint({ ...request, x: request.x, y: request.y, window: request.window !== undefined ? macWindowId(request.window) : undefined }, {
       root: this.geometry, geometryEpoch: this.geometryEpoch, registry: this.registry,
       windowBounds: (wid) => this.windows.bounds(wid),
+      windowInfo: (wid) => this.windows.info(wid),
     });
   }
 
@@ -356,8 +356,8 @@ export class MacDesktop implements DesktopBackend {
       await this.refresh();
       this.requirePermission('input');
       const sessionEpoch = this.sessionEpoch;
-      const target = await this.point(request);
       const before = await this.nativeCall((client) => client.cursor());
+      const target = await this.point(request);
       switch (request.action) {
         case 'move':
           if (!target) throw new ApiError('invalid_request', 'move requires x and y');

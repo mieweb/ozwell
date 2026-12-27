@@ -45,6 +45,24 @@ function fixture(physical = true) {
 }
 
 describe('physical X11 input admission', () => {
+  it('checks for window ID reuse after a screenshot click leaves the queue', async () => {
+    const { desktop, events } = fixture();
+    const { input, windows, s } = desktop.ctl();
+    const bounds = { x: 0, y: 0, width: 10, height: 10 };
+    const size = { width: 10, height: 10 };
+    const shot = desktop.registry.add({
+      window: { wid: 42, epoch: 1, pid: null, bounds }, origin: { x: 0, y: 0 }, scale: 1,
+      root: { width: s.width, height: s.height }, geometryEpoch: s.geometryEpoch, imageSize: size, nativeSize: size,
+    });
+    let epoch = 1;
+    vi.spyOn(windows, 'screenshotInfo').mockImplementation(async () => ({ epoch, pid: null, bounds }));
+    const earlier = input.run(async () => { epoch++; });
+    const click = desktop.pointerAction({ action: 'click', x: 1, y: 1, screenshot_id: shot.id });
+    await earlier;
+    await expect(click).rejects.toMatchObject({ reason: 'stale_geometry' });
+    expect(events).toEqual([]);
+  });
+
   it('checks queued keyboard and pointer work again when each operation starts', async () => {
     const { desktop, check, events, pointer, lock, unlock } = fixture();
     let unblock!: () => void;
