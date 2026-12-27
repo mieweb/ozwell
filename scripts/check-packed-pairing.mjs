@@ -94,8 +94,19 @@ try {
   const call = await shell.json();
   assert(!call.isError, 'shared shell failed');
   const result = JSON.parse(call.content[0].text);
-  const diagnostic = String(result.stderr ?? '').replaceAll(token, '[redacted]').replaceAll(link, '[redacted]').slice(0, 2048);
-  assert.equal(result.exit_code, 0, `whoami failed in the shared shell (state ${result.state}, exit ${result.exit_code}): ${diagnostic}`);
+  if (result.exit_code !== 0) {
+    // Fixed identity probes only. These distinguish shell startup from native command lookup on Windows.
+    const clean = value => String(value ?? '').replaceAll(token, '[redacted]').replaceAll(link, '[redacted]').slice(0, 1024);
+    const diagnostics = [{ command: 'whoami', exit: result.exit_code, stdout: clean(result.stdout), stderr: clean(result.stderr) }];
+    if (windows) for (const command of ['Write-Output "shell-ready"', '(Get-Command whoami).Source', '& "$env:SystemRoot\\System32\\whoami.exe"', '[Security.Principal.WindowsIdentity]::GetCurrent().Name']) {
+      const probe = await request(id + '/call', { name:'run_command', arguments:{ command, timeout_ms:15000 } });
+      const receipt = await probe.json();
+      if (receipt.isError || !receipt.content) break;
+      const output = JSON.parse(receipt.content[0].text);
+      diagnostics.push({ command, exit: output.exit_code, stdout: clean(output.stdout), stderr: clean(output.stderr) });
+    }
+    assert.fail('Shared shell identity check failed: ' + JSON.stringify(diagnostics));
+  }
   assert.equal(result.stdout.trim().split('\\').at(-1).toLowerCase(), userInfo().username.split('\\').at(-1).toLowerCase());
   const acquired = await request(id + '/acquire', {});
   if (mode === 'available') {
