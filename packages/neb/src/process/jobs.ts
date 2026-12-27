@@ -1,18 +1,13 @@
 // Background command jobs: "wait, then hand off".
 //
-// Each job runs detached, with stdout/stderr written straight to files and the exit
-// recorded by a Linux wrapper or a detached Node worker, all under <root>/<id>/.
-// Timeout/cancel enforcement lives outside the server, so jobs survive its restart.
-//   cmd.sh     the command (sh)          stdout / stderr   output
-//   meta.json  {id, command, cwd, started, timeout_ms, pid}
-//   exit       exit status (written when the command ends; 124/137 = timed out)
-//   cancelled  marker written by cancel()
-// macOS and Windows also write request.json and receipt.json; the worker owns its metadata
-// and structured outcome, avoiding PowerShell/GNU-timeout dependencies in job control.
+// A detached Node worker owns each command's process group, timeout and
+// cancellation across server restarts. Under <root>/<id>/ it writes meta.json,
+// stdout, stderr, a structured receipt.json and an exit file for pruning.
+// The cancelled file only requests termination. Older Linux jobs have a shell
+// wrapper PID and a numeric exit file instead of a worker receipt.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { closeSync, openSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile, open } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat, writeFile, open } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { JobReceipt, WorkerRequest } from './job-worker.js';
@@ -62,7 +57,6 @@ export type JobOffsets = { stdout?: number; stderr?: number };
 export const summarize = ({ stdout, stderr, stdout_offset, stderr_offset, truncated, ...s }: JobView): JobSummary => s;
 const END = { stdout: Number.MAX_SAFE_INTEGER, stderr: Number.MAX_SAFE_INTEGER };
 
-const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const usesShell = (req: JobStart) => req.shell ?? !req.args?.length;
 const continuation = (byte: number) => (byte & 0xc0) === 0x80;
 
@@ -129,7 +123,6 @@ export class Jobs {
     private display: string | undefined,
     private onChange: (s: JobSummary) => void = () => {},
     private onRemove: (id: string) => void = () => {},
-    private options: { platform?: NodeJS.Platform } = {},
   ) {}
 
   /** Check running jobs every WATCH_MS until none are left. */
@@ -189,50 +182,20 @@ export class Jobs {
   }
 
   private async startJob(req: JobStart): Promise<string> {
-    const platform = this.options.platform ?? process.platform;
-    if (platform === 'win32' || platform === 'darwin') return this.startWorkerJob(req);
-    await mkdir(this.root, { recursive: true, mode: 0o700 });
-    void this.prune();
-    const id = 'j-' + randomBytes(9).toString('base64url').toLowerCase().replace(/[^a-z0-9]/g, '0').slice(0, 12);
-    const dir = join(this.root, id);
-    await mkdir(dir, { mode: 0o700 });
-    const command = usesShell(req) ? req.command : [req.command, ...(req.args ?? [])].map(q).join(' ');
-    const timeoutS = Math.max(1, Math.ceil(Math.min(req.timeout_ms ?? 3_600_000, 24 * 3_600_000) / 1000));
-    await writeFile(join(dir, 'cmd.sh'), command + '\n');
-    if (req.stdin !== undefined) await writeFile(join(dir, 'stdin'), req.stdin);
-    // timeout(1) enforces the limit even if this server restarts; it kills the whole group.
-    const wrapper = `timeout --kill-after=5 ${timeoutS} sh ${q(join(dir, 'cmd.sh'))} < ${req.stdin !== undefined ? q(join(dir, 'stdin')) : '/dev/null'}; echo $? > ${q(join(dir, 'exit.tmp'))}; mv ${q(join(dir, 'exit.tmp'))} ${q(join(dir, 'exit'))}`;
-    const out = openSync(join(dir, 'stdout'), 'a');
-    const err = openSync(join(dir, 'stderr'), 'a');
-    let child;
-    try {
-      child = spawn('/bin/sh', ['-c', wrapper], {
-        cwd: req.cwd || process.env.HOME || '/', detached: true, stdio: ['ignore', out, err],
-        env: { ...process.env, ...(this.display ? { DISPLAY: this.display } : {}), ...req.env },
+    if (req.cwd && process.platform === 'linux') {
+      // Retain the shell launcher's immediate error for a missing work directory.
+      await stat(req.cwd).catch((e) => {
+        throw e.code === 'ENOENT' ? new ApiError('path_not_found', `working directory not found: ${req.cwd}`) : e;
       });
-      await new Promise<void>((resolve, reject) => { child!.once('spawn', resolve); child!.once('error', reject); });
-    } catch (e) {
-      throw (e as NodeJS.ErrnoException).code === 'ENOENT' ? new ApiError('path_not_found', `working directory not found: ${req.cwd}`) : e;
-    } finally {
-      closeSync(out); closeSync(err);
     }
-    child.unref();
-    // Written atomically, so a missing meta.json means "still starting" and an unreadable one is an error.
-    await writeFile(join(dir, 'meta.json.tmp'), JSON.stringify({ id, command, cwd: req.cwd ?? null, started: Date.now(), timeout_ms: timeoutS * 1000, pid: child.pid }));
-    await rename(join(dir, 'meta.json.tmp'), join(dir, 'meta.json'));
-    this.onChange(await this.summary(id));
-    this.watch(id);
-    return id;
-  }
-
-  private async startWorkerJob(req: JobStart): Promise<string> {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     void this.prune();
     const id = 'j-' + randomBytes(9).toString('base64url').toLowerCase().replace(/[^a-z0-9]/g, '0').slice(0, 12);
     const dir = join(this.root, id);
     await mkdir(dir, { mode: 0o700 });
     const request: WorkerRequest = {
-      ...req, id, description: req.args?.length ? JSON.stringify([req.command, ...req.args]) : req.command,
+      ...req, id, env: { ...(this.display ? { DISPLAY: this.display } : {}), ...req.env },
+      description: req.args?.length ? JSON.stringify([req.command, ...req.args]) : req.command,
       started: Date.now(), timeout_ms: Math.max(1, Math.min(req.timeout_ms ?? 3_600_000, 24 * 3_600_000)),
     };
     await writeFile(join(dir, 'request.json'), JSON.stringify(request), { mode: 0o600 });
@@ -291,10 +254,9 @@ export class Jobs {
     // PID first so we can't combine an earlier missing record with a later
     // dead worker. A published result always takes precedence over liveness.
     const workerAlive = alive(meta.pid);
-    const exitText = await readFile(join(dir, 'exit'), 'utf8').catch(() => null);
+    const exitText = meta.worker === 'node' ? null : await readFile(join(dir, 'exit'), 'utf8').catch(() => null);
     const receipt: JobReceipt | null = meta.worker === 'node'
       ? await readFile(join(dir, 'receipt.json'), 'utf8').then((text) => JSON.parse(text), () => null) : null;
-    const cancelled = await stat(join(dir, 'cancelled')).then(() => true, () => false);
     let state: JobState;
     let exit: number | null = null;
     if (receipt) {
@@ -302,11 +264,10 @@ export class Jobs {
       state = receipt.state;
     } else if (exitText !== null) {
       exit = Number(exitText.trim());
-      state = cancelled ? 'cancelled' : exit === 124 || exit === 137 ? 'timed_out' : 'exited';
+      state = exit === 124 || exit === 137 ? 'timed_out' : 'exited';
     } else {
-      // A cancellation request is not completion evidence if the Node worker
-      // disappeared before persisting its receipt; its children may still live.
-      state = workerAlive ? 'running' : meta.worker === 'node' ? 'lost' : cancelled ? 'cancelled' : 'lost';
+      // Legacy cancellation could kill just the wrapper, leaving the command alive.
+      state = workerAlive ? 'running' : 'lost';
     }
     const [o, e] = await Promise.all([
       this.readFrom(join(dir, 'stdout'), offsets.stdout ?? 0, state === 'running'),
@@ -371,11 +332,13 @@ export class Jobs {
     const dir = this.dir(id);
     const v = await this.view(id);
     if (v.state === 'running') {
-      await writeFile(join(dir, 'cancelled'), '');
-      const { pid, worker } = JSON.parse(await readFile(join(dir, 'meta.json'), 'utf8'));
-      // The Node worker must remain alive to terminate its child tree and write
-      // durable exit/receipt files. Its cancellation marker is the IPC channel.
-      if (worker !== 'node') { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }
+      const { worker } = JSON.parse(await readFile(join(dir, 'meta.json'), 'utf8'));
+      // Legacy GNU timeout created its own process group. The recorded wrapper
+      // PID cannot identify that group, and may have been reused since restart.
+      if (worker !== 'node') {
+        throw new ApiError('feature_unsupported', 'Cannot safely cancel a legacy Linux job. Wait for its original timeout or check it locally.');
+      }
+      await writeFile(join(dir, 'cancelled'), '', { mode: 0o600 });
     }
     const done = await this.wait(id, 2000);
     if (v.state !== 'running' || done.state === 'running') return done;

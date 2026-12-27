@@ -307,7 +307,8 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     preHandler: gate,
     schema: {
       tags: ['exec'], summary: 'Cancel a background command', params: jobParams,
-      description: 'Kills the job\'s process group if it is running, then returns its view (waiting up to 2 s for it to end).',
+      description: 'Requests termination of the running process group and waits up to 2 s for confirmation. ' +
+        'Check the returned state. Legacy Linux shell jobs do not support cancellation.',
       response: { 200: jobView, ...errors },
     },
   }, async (req) => jobs.cancel((req.params as any).id));

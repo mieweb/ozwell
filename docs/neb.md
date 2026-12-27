@@ -289,7 +289,16 @@ application. For this pilot, leave `CUA_DRIVER_EMBEDDED` unset; see the
 The user's Cua connection normally lives below `~/Library/Caches/cua-driver/`;
 do not share another account's socket or helper.
 
-The standalone runtime also enforces time limits on background shell jobs.
+A detached worker enforces background job timeouts and handles cancellation
+even after the server restarts. Check the returned state after cancelling.
+If it is still `running`, poll again. A `lost` job has no confirmed outcome.
+On Linux and macOS, processes that leave the command's process group can
+survive cancellation.
+
+Older Linux jobs recorded only a shell wrapper PID. You can still read their
+output and exit status. Cancelling a running legacy job returns
+`feature_unsupported` because the wrapper PID cannot identify the command's
+process group. Wait for its original timeout or check the command locally.
 
 ### Run from a checkout
 

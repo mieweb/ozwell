@@ -243,7 +243,8 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
     }));
     mcp.registerTool('command_output', {
       description: 'Wait for a command started by run_command (by job_id) and return its state and output. ' +
-        'Pass stdout_offset/stderr_offset from the previous result to get only new output. cancel=true kills it.',
+        'Pass stdout_offset/stderr_offset from the previous result to get only new output. ' +
+        'Use cancel=true to request termination and check the returned state. Legacy Linux shell jobs cannot be cancelled.',
       inputSchema: {
         job_id: z.string(),
         wait_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe(`Default ${DEFAULT_WAIT_MS}`),
