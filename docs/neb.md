@@ -126,6 +126,13 @@ endpoint and token private: desktop input operates real applications with their
 existing access. Use a different port for each concurrently running daemon;
 listening ports are machine-wide.
 
+The HTTP `/mcp` endpoint allows 32 sessions per daemon, including connections
+still initializing. At capacity, new sessions receive HTTP 429. Send
+`DELETE /mcp` with the `Mcp-Session-Id` header when a client is done.
+Neb reclaims idle sessions after 30 minutes. An open notification stream
+alone does not keep a session active. A running tool retains its slot until
+it finishes, even if the client disconnects.
+
 Neb uses the `ozwell_neb_token` cookie and the virtual computer service uses
 `ozwell_computer_token`, so the two viewers can stay signed in on the same host.
 After upgrading Neb, reopen its startup access URL to sign in again. Browsers
