@@ -5,7 +5,6 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "neb": "dist/neb/cli.js",
     "nebuchadnezzar": "dist/neb/cli.js"
   },
   "files": [

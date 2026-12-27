@@ -30,6 +30,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/bundles" "$RUNNER_TEMP/installed"
           npm pack --workspace @mieweb/neb --pack-destination "$RUNNER_TEMP/bundles"
+          mkdir -p packages/orchestrator/downloads
+          cp "$RUNNER_TEMP"/bundles/mieweb-neb-*.tgz packages/orchestrator/downloads/neb.tgz
           npm pack ./packages/orchestrator --pack-destination "$RUNNER_TEMP/bundles"
           npm pack --workspaces=false --pack-destination "$RUNNER_TEMP/bundles"
           cd "$RUNNER_TEMP/installed"

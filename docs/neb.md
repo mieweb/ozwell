@@ -46,7 +46,7 @@ See the platform sections below for desktop permissions and prerequisites.
 
 ## Setup and owner policy
 
-Commands written as `neb` below assume its npm binary is on PATH. From a built
+Commands written as `neb` below use the public `ozwell` CLI alias. After linking only the scoped runtime, use `nebuchadnezzar` for these commands. From a built
 checkout, `node dist/neb/cli.js` invokes the same agent without installing a binary
 link. Repository commands such as `npm run build` and `node scripts/...` run from
 the `packages/neb` directory. Windows checkout and archive commands use the supplied
@@ -264,12 +264,12 @@ From the `packages/neb` directory in the intended user's graphical login session
 ```bash
 npm ci
 npm run build
-npm link
-neb configure
+npm link --workspaces=false
+nebuchadnezzar configure
 neb --backend macos --host 127.0.0.1 --port 2069 --update-url off
 ```
 
-`npm link` makes this checkout's `neb` and `nebuchadnezzar` binaries available on
+`npm link --workspaces=false` makes this checkout's `nebuchadnezzar` binary available on
 your npm binary path. `node dist/neb/cli.js` works without it. A background launch
 at login should use a per-user LaunchAgent in that user's graphical session;
 a system LaunchDaemon or root process is not a substitute.
@@ -509,9 +509,9 @@ the CLI, then start it as the owner of that desktop:
 ```bash
 npm ci
 npm run build
-npm link
-neb configure
-neb --backend x11 --display "$DISPLAY" --host 127.0.0.1 --port 2069 --update-url off
+npm link --workspaces=false
+nebuchadnezzar configure
+nebuchadnezzar --backend x11 --display "$DISPLAY" --host 127.0.0.1 --port 2069 --update-url off
 ```
 
 The process needs access to that X server and its authentication, plus the native
