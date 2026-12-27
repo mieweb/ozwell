@@ -174,24 +174,20 @@ build and installed binary/service/port checks passed. Standard systemd desktop
 startup remains blocked by this OrbStack host; native Windows and unlocked-Mac
 GUI validation remain separate gates.
 
-**Open PR review findings remain unimplemented:**
+**Native desktop review checks**
 
-- [ ] Bind screenshot references to native window identity/generation and reject
-  replacement windows on Mac and Windows; preserve the public Windows HWND in
-  screenshot metadata rather than returning an internal surrogate.
-- [ ] Preserve fractional native coordinates in HTTP schemas and keep HTTP/MCP
+- [x] Verify observed window identity and bounds before using screenshot
+  coordinates. Preserve the public Windows HWND in screenshot metadata.
+- [x] Preserve fractional native coordinates in HTTP schemas and keep HTTP/MCP
   geometry consistent.
-- [ ] Add bounded/coalesced native readiness refresh and coherent capability
+- [x] Add bounded, shared native readiness checks and coherent capability
   responses after helper, permission or session changes.
-- [ ] Make native asset unit tests independent of a prior viewer build. CI now
-  builds first, but a clean standalone unit run still depends on generated assets.
-
-- [ ] Consume Mac AX snapshot authority before action dispatch, including SDK
+- [x] Serve native preview assets from source during tests and include them in
+  a clean npm package without a separate build step.
+- [x] Consume Mac AX snapshot authority before action dispatch, including SDK
   cache entries, so an uncertain completion cannot be retried with the same handle.
-- [ ] Propagate native transport/session failures immediately from whole-desktop
-  AX/UIA traversal instead of treating them as a vanished window. Mac currently
-  returns truncated success; Windows reconnects then masks the error with a late
-  stale-session refusal.
+- [x] Stop whole-desktop AX and UIA traversal on a transport or session failure.
+  A single window closing can still produce a truncated tree.
 
 ### Wave two: OIDC and MCP harness interoperability
 

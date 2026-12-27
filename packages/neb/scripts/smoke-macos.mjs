@@ -80,7 +80,9 @@ async function main() {
   const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
   assert(width > 0 && height > 0 && Math.max(width, height) <= 1280, 'Screenshot dimensions are outside the requested limit');
   assert.equal(screenshot.headers.get('x-image-size'), `${width}x${height}`, 'Screenshot metadata does not match the PNG');
-  assert(/^\d+x\d+$/.test(screenshot.headers.get('x-native-size') ?? ''), 'Screenshot has no native coordinate dimensions');
+  // macOS window bounds are logical points and can include fractional sizes.
+  const nativeSize = (screenshot.headers.get('x-native-size') ?? '').split('x').map(Number);
+  assert(nativeSize.length === 2 && nativeSize.every(n => Number.isFinite(n) && n > 0), 'Screenshot has invalid native coordinate dimensions');
   const scale = Number(screenshot.headers.get('x-scale'));
   assert(Number.isFinite(scale) && scale > 0, 'Screenshot scale is invalid');
   if (options.out) {

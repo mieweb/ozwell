@@ -544,11 +544,13 @@ or building on macOS does not establish Windows runtime, PowerShell startup,
 signed Mac-helper permissions or application compatibility. Windows startup and
 packaging instructions still need execution on the intended Windows target.
 
-Known native correctness gaps remain: window screenshots are not yet bound to a
-window's lifetime identity, Windows JSON screenshot metadata can expose an
-internal surrogate window ID, and HTTP native bounds can truncate fractional
-coordinates. `screenshot_id` provides geometry mapping, not complete protection
-against a replaced window. Use IDs from current window enumeration, inspect
-fresh state and validate the intended target before input. These issues and
-further native readiness work are tracked in the
-[orchestrator roadmap](../packages/orchestrator/plan.md).
+Window screenshots retain the public window ID, the observed window generation,
+the owning process ID when available, and the bounds. Neb checks those values
+again before mapping screenshot coordinates. A window replaced between
+observations by the same process at the same bounds can still escape detection.
+Inspect fresh state before sending input. HTTP and MCP preserve fractional
+macOS logical points. Encoded image dimensions are whole pixels.
+
+On macOS and Windows, `/health` can refresh desktop readiness after unlock or
+helper recovery. Concurrent polls share the check and receive HTTP 503 if it
+exceeds three seconds. The check never retries an earlier input operation.

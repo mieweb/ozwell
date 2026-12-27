@@ -19,9 +19,9 @@ const capabilities = record('What this server can do right now', {
   auth: prop('string', 'Whether requests need a token', { enum: ['token', 'disabled'] }),
   display: obj('The desktop display', {
     name: prop('string', 'Display name, e.g. :99 or macos:primary'),
-    connected: prop('boolean', 'Whether the X connection is up'),
-    width: prop('integer', 'Root window width (when connected)'),
-    height: prop('integer', 'Root window height (when connected)'),
+    connected: prop('boolean', 'Whether the desktop display is connected'),
+    width: prop('number', 'Display width in screen coordinates (when connected)'),
+    height: prop('number', 'Display height in screen coordinates (when connected)'),
     depth: prop('integer', 'Bits per pixel (when connected)'),
     geometry_epoch: prop('integer', 'Increments when the screen size changes; screenshot ids from earlier epochs are stale'),
     window_manager: prop('boolean', 'Whether an EWMH window manager is running (when connected); window moves, focus and close need one'),
@@ -49,10 +49,10 @@ const screenshotMeta = {
   format: prop('string', 'Image encoding', { enum: ['png', 'jpeg', 'webp'] }),
   width: prop('integer', 'Image width'),
   height: prop('integer', 'Image height'),
-  native_width: prop('integer', 'Captured region width in screen pixels'),
-  native_height: prop('integer', 'Captured region height in screen pixels'),
-  scale: prop('number', 'Screen pixels per image pixel (>= 1 when downscaled)'),
-  origin: { ...point, description: 'Top-left of the captured region in screen pixels' },
+  native_width: prop('number', 'Captured width in screen coordinates (logical points on macOS)'),
+  native_height: prop('number', 'Captured height in screen coordinates (logical points on macOS)'),
+  scale: prop('number', 'Screen coordinate units per image pixel (may be below 1 on Retina displays)'),
+  origin: { ...point, description: 'Top-left of the captured region in screen coordinates' },
   window: prop(['string', 'null'], 'Captured window (hex id), or null for the screen'),
   image_base64: prop('string', 'The encoded image, base64'),
 };
@@ -62,9 +62,9 @@ const screenshotResponse = {
   headers: {
     'x-screenshot-id': geometryHeader('Id to pass as screenshot_id with coordinates from this image'),
     'x-image-size': geometryHeader('Image size, WIDTHxHEIGHT'),
-    'x-native-size': geometryHeader('Captured region size in screen pixels, WIDTHxHEIGHT'),
-    'x-scale': geometryHeader('Screen pixels per image pixel'),
-    'x-origin': geometryHeader('Top-left of the captured region in screen pixels, X,Y'),
+    'x-native-size': geometryHeader('Captured size in screen coordinates, WIDTHxHEIGHT'),
+    'x-scale': geometryHeader('Screen coordinate units per image pixel'),
+    'x-origin': geometryHeader('Top-left of the captured region in screen coordinates, X,Y'),
   },
   content: {
     ...screenshotImage.content,
@@ -99,9 +99,26 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
     },
   }, async () => sessionInfo(ctx));
 
+  // Keep one read-only probe in flight even if its caller times out. Native
+  // helpers may outlive the deadline, and new polls must not pile up retries.
+  let healthRefresh: Promise<boolean> | undefined;
   // Polled by healthchecks every few seconds: never logged.
   app.get('/health', { schema: { hide: true }, logLevel: 'silent' }, async (_req, reply) => {
-    if (config.service === 'neb' && !hasAsset(config, 'desktop')) return reply.code(204).send();
+    if (!hasAsset(config, 'desktop')) return reply.code(204).send();
+    if (desktop.kind !== 'x11' && desktop.sessionStatus) {
+      if (!healthRefresh) {
+        let timer: NodeJS.Timeout;
+        const timeout = new Promise<boolean>(resolve => {
+          timer = setTimeout(() => resolve(false), 3000);
+          timer.unref();
+        });
+        const refresh = desktop.sessionStatus().then(session => session.state === 'available', () => false)
+          .finally(() => { clearTimeout(timer); healthRefresh = undefined; });
+        healthRefresh = Promise.race([refresh, timeout]);
+      }
+      if (!await healthRefresh)
+        return reply.code(503).send(new ApiError('target_unavailable', 'Desktop session is unavailable').toBody());
+    }
     const status = desktop.status();
     if (status.display.connected) return reply.code(204).send();
     return reply.code(503).send(new ApiError('target_unavailable', status.display.error || 'Desktop not connected').toBody());
@@ -114,12 +131,15 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
       response: { 200: capabilities, ...errors },
     },
   }, async () => {
+    const feat = (ok: boolean, limitation: string) => (ok ? { available: true } : { available: false, limitation });
+    const shared = hasAsset(config, 'desktop');
+    // Native accessibility probes can refresh permissions and reconnect the driver.
+    const a11y = shared && ctx.a11y ? await ctx.a11y.capability() : feat(false, 'accessibility is not shared or disabled');
     const status = desktop.status();
-    if (!hasAsset(config, 'desktop')) {
+    if (!shared) {
       status.display = { name: desktop.displayName, connected: false, error: 'The owner has not shared a desktop' };
       for (const name of Object.keys(status.features) as Array<keyof typeof status.features>) status.features[name] = { available: false, limitation: 'The owner has not shared a desktop' };
     }
-    const feat = (ok: boolean, limitation: string) => (ok ? { available: true } : { available: false, limitation });
     return {
       version: ctx.version,
       backend: desktop.kind,
@@ -130,7 +150,7 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
       extensions: status.extensions,
       features: {
         ...status.features,
-        a11y: hasAsset(config, 'desktop') && ctx.a11y ? await ctx.a11y.capability() : feat(false, 'accessibility is not shared or disabled'),
+        a11y,
         exec: feat(hasAsset(config, 'shell') && config.exec, 'The shell asset is not shared'),
         files: feat(hasAsset(config, 'files') && config.exec, 'The files asset is not shared'),
         pty: feat(hasAsset(config, 'shell') && ctx.ptyAvailable, hasAsset(config, 'shell') ? 'node-pty not installed' : 'The shell asset is not shared'),
@@ -231,7 +251,7 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
     const meta = {
       screenshot_id: e.id, format: r.format, width: e.imageSize.width, height: e.imageSize.height,
       native_width: e.nativeSize.width, native_height: e.nativeSize.height, scale: e.scale, origin: e.origin,
-      window: e.window ? '0x' + e.window.wid.toString(16) : null,
+      window: e.window?.id ?? null,
     };
     reply.header('cache-control', 'no-store');
     if (r.text !== undefined || (req.headers.accept ?? '').includes('application/json')) {
@@ -252,8 +272,8 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
       tags: ['screen'], summary: 'Pointer position',
       response: {
         200: record('Where the pointer is', {
-          x: prop('integer', 'X in screen pixels'),
-          y: prop('integer', 'Y in screen pixels'),
+          x: prop('number', 'X in screen coordinates'),
+          y: prop('number', 'Y in screen coordinates'),
           window: prop(['string', 'null'], 'Window under the pointer (hex id), if any'),
         }),
         ...errors,
