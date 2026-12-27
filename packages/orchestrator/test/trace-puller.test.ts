@@ -123,7 +123,7 @@ describe('LogPuller traces', () => {
   afterAll(async () => { await inst.close(); await vt.close(); });
   beforeEach(() => { buffer = []; requests = []; shipped = []; instStatus = 200; shipStatus = 200; dropped = 0; body = undefined; });
 
-  function setup(computers: () => Computer[]) {
+  function setup(computers: () => Computer[], limits: { traceBatch?: number; maxResponseBytes?: number } = {}) {
     let now = 1_000_000;
     const metrics = new Metrics({ defaultMetrics: false });
     const logs: Array<{ level: string; o: any; m: string }> = [];
@@ -132,7 +132,7 @@ describe('LogPuller traces', () => {
       create: async () => { throw new Error('no'); }, start: async () => { throw new Error('no'); }, destroy: async () => {},
     };
     const puller = new LogPuller({
-      provider, traceShipUrl: vtUrl, metrics, pollMs: 5000, discoverMs: 0, recheckMs: 600_000, now: () => now,
+      provider, traceShipUrl: vtUrl, metrics, ...limits, pollMs: 5000, discoverMs: 0, recheckMs: 600_000, now: () => now,
       log: { info: (o, m) => logs.push({ level: 'info', o, m }), warn: (o, m) => logs.push({ level: 'warn', o, m }) },
     });
     return { puller, metrics, logs, advance: (s: number) => { now += s * 1000; } };
@@ -190,6 +190,26 @@ describe('LogPuller traces', () => {
     expect(requests.map((r) => r.cursor)).toEqual(['end', '0', '0']);
     expect(shipped).toHaveLength(1);
     expect((await metrics.traceSpansDropped.get()).values[0].value).toBe(7);
+  });
+
+  it('ships an exact-limit span on retry and skips only the span one byte over', async () => {
+    const exact = span(0, { name: 'é' }), over = span(1, { name: 'é!' });
+    const maxResponseBytes = Buffer.byteLength(JSON.stringify(otlp([exact])));
+    expect(Buffer.byteLength(JSON.stringify(otlp([over])))).toBe(maxResponseBytes + 1);
+    const { puller, advance } = setup(() => [comp()], { traceBatch: 2, maxResponseBytes });
+    await puller.tick();
+    buffer = [exact, over];
+    advance(5);
+    await puller.tick(); // Too large, retry the same cursor with one span.
+    await puller.tick(); // Exact fit, ship and move to the second span.
+    await puller.tick(); // One byte over, skip and back off.
+    advance(10); await puller.tick();
+    expect(requests.slice(1)).toEqual([
+      { cursor: '0', limit: '2' }, { cursor: '0', limit: '1' },
+      { cursor: '1', limit: '1' }, { cursor: '2', limit: '2' },
+    ]);
+    expect(shipped).toHaveLength(1);
+    expect(shipped[0].resourceSpans[0].scopeSpans[0].spans).toMatchObject([{ name: 'é' }]);
   });
 
   it('halves the limit when a response exceeds the byte cap, and skips a span too large to read', async () => {

@@ -26,6 +26,24 @@ describe('tagExport', () => {
   });
 });
 
+describe('readBounded', () => {
+  it.each([
+    { chunks: ['aé'], truncated: false },
+    { chunks: ['aé!'], truncated: true },
+    { chunks: ['a', 'é', ''], truncated: false },
+    { chunks: ['a', 'é!'], truncated: true },
+    { chunks: ['a', 'é', '', '!'], truncated: true },
+  ])('detects actual overflow for $chunks', async ({ chunks, truncated }) => {
+    const response = new Response(new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(Buffer.from(chunk));
+        controller.close();
+      },
+    }));
+    expect(await readBounded(response, 3)).toEqual({ buf: Buffer.from('aé'), truncated });
+  });
+});
+
 describe('LogPuller', () => {
   let inst: FastifyInstance, vl: FastifyInstance, instUrl: string, vlUrl: string;
   let journal: number[] = [];
