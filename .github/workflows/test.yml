@@ -15,15 +15,19 @@ jobs:
         with:
           node-version: '26'
       - run: npm ci
-      - run: npm run build --workspace @mieweb/neb
+      - name: Pack Neb from a clean checkout
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/bundles"
+          npm pack --workspace @mieweb/neb --pack-destination "$RUNNER_TEMP/bundles"
       - run: npm test --workspaces=false
       - run: npm run typecheck --workspace @mieweb/neb
       - if: runner.os == 'Linux'
         run: npm test --workspace @mieweb/neb
-      - name: Exercise native file sharing on macOS and Windows
+      - name: Exercise native file sharing and command output on macOS and Windows
         if: runner.os != 'Linux'
         working-directory: packages/neb
-        run: npm exec --offline -- vitest run test/unit/shared-files.test.ts
+        run: npm exec --offline -- vitest run test/unit/shared-files.test.ts test/unit/process-output.test.ts
       - run: npm ci --prefix packages/orchestrator --workspaces=false
       - run: npm --prefix packages/orchestrator run build
       - run: npm --prefix packages/orchestrator run typecheck
@@ -35,8 +39,7 @@ jobs:
       - name: Install and pair the matching package tarballs
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/bundles" "$RUNNER_TEMP/installed"
-          npm pack --workspace @mieweb/neb --pack-destination "$RUNNER_TEMP/bundles"
+          mkdir -p "$RUNNER_TEMP/installed"
           mkdir -p packages/orchestrator/downloads
           cp "$RUNNER_TEMP"/bundles/mieweb-neb-*.tgz packages/orchestrator/downloads/neb.tgz
           npm pack ./packages/orchestrator --pack-destination "$RUNNER_TEMP/bundles"

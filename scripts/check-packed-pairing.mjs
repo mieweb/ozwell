@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -59,6 +59,11 @@ async function stop({ child, finished }) {
 }
 
 try {
+  const nebDir = join(install, 'node_modules/@mieweb/neb');
+  const manifest = JSON.parse(await readFile(join(nebDir, 'package.json'), 'utf8'));
+  for (const file of [...Object.values(manifest.bin), ...Object.values(manifest.exports), 'dist/web/static/native.js', 'dist/web/static/native.css']) {
+    if (!file.includes('*')) await access(join(nebDir, file));
+  }
   const orchPort = Number(process.env.PACKED_TEST_PORT) || await port();
   const provider = process.env.PACKED_X11_PROVIDER_URI;
   if (provider) assert(provider.startsWith('docker:///') && new URL(provider).searchParams.has('image'), 'Use a local Docker test image for VM acceptance');

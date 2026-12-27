@@ -7,7 +7,6 @@ import fastifyWebsocket from '@fastify/websocket';
 import fastifySwagger from '@fastify/swagger';
 import fastifySwaggerUi from '@fastify/swagger-ui';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Logger } from 'pino';
 import type { Config } from './config.js';
@@ -185,8 +184,8 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     };
   });
 
-  // The build copies the native preview assets to dist/web/static.
-  const staticDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'web', 'static');
+  // Source and packaged builds both keep the preview next to the server module.
+  const staticDir = fileURLToPath(new URL('./web/static/', import.meta.url));
   await app.register(fastifyStatic, { root: staticDir, prefix: '/static/', index: false });
 
   traceRequests(app);
