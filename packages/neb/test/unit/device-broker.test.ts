@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeviceBroker } from '../../src/device/broker.js';
 import { markDesktopDispatch } from '../../src/device/dispatch.js';
@@ -184,9 +184,12 @@ describe('local device resource broker', () => {
     const f = await fixture();
     await expect(f.broker.withLocalControl(async () => { throw new Error('invalid request'); })).rejects.toThrow('invalid request');
     expect(JSON.parse(await readFile(f.path, 'utf8')).pending).toEqual([]);
-    await mkdir(f.path + '.tmp');
+    // Make atomic replacement fail after the private staging file was written.
+    await unlink(f.path);
+    await mkdir(f.path);
     await expect(f.broker.withLocalControl(f.execute)).rejects.toThrow();
     expect(f.execute).not.toHaveBeenCalled();
+    expect(await readdir(dirname(f.path))).toEqual(['lease.json']);
   });
 
   it('does not dispatch when shutdown starts during the local admission write', async () => {

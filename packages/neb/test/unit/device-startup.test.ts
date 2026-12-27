@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,6 +45,54 @@ function fixture(url?: string, promptEnrollmentKey?: () => Promise<string>) {
 }
 
 describe('Neb device ledger startup', () => {
+  it('keeps both identity writes and the ledger private without reusing old temporary files', async () => {
+    const old = [stateFile + '.tmp', ledger + '.tmp'];
+    for (const path of old) {
+      await writeFile(path, 'pre-existing');
+      await chmod(path, 0o644);
+    }
+    const snapshot = async () => ({
+      identity: JSON.parse(await readFile(stateFile, 'utf8')),
+      permissions: (await stat(stateFile)).mode & 0o777,
+    });
+    let initial: Awaited<ReturnType<typeof snapshot>> | undefined;
+    vi.stubGlobal('fetch', async () => {
+      initial = await snapshot();
+      return Response.json({ device_id: 'test', connect_url: 'wss://example.test/device' });
+    });
+    const { connector } = fixture('https://example.test');
+    try {
+      await connector.start('key');
+      const final = await snapshot();
+      expect(initial?.identity.device_id).toBeUndefined();
+      expect(initial?.identity.private_key).toContain('PRIVATE KEY');
+      expect(final.identity).toMatchObject({ device_id: 'test', private_key: initial!.identity.private_key });
+      if (process.platform !== 'win32') {
+        expect(initial?.permissions).toBe(0o600);
+        expect(final.permissions).toBe(0o600);
+        expect((await stat(ledger)).mode & 0o777).toBe(0o600);
+      }
+      for (const path of old) expect(await readFile(path, 'utf8')).toBe('pre-existing');
+    } finally { await connector.stop(); }
+    expect((await readdir(dir)).sort()).toEqual(['device.json', 'device.json.lease.json', 'device.json.lease.json.tmp', 'device.json.tmp']);
+  });
+
+  it.skipIf(process.platform === 'win32')('does not follow pre-existing temporary symlinks when saving device state', async () => {
+    const target = join(dir, 'unrelated');
+    await writeFile(target, 'unchanged');
+    for (const path of [stateFile, ledger]) await symlink(target, path + '.tmp');
+    vi.stubGlobal('fetch', async () => Response.json({ device_id: 'test', connect_url: 'wss://example.test/device' }));
+    const { connector } = fixture('https://example.test');
+    try {
+      await connector.start('key');
+      for (const path of [stateFile, ledger]) {
+        expect((await lstat(path)).isFile()).toBe(true);
+        expect((await lstat(path + '.tmp')).isSymbolicLink()).toBe(true);
+      }
+      expect(await readFile(target, 'utf8')).toBe('unchanged');
+    } finally { await connector.stop(); }
+  });
+
   it.each([
     { mode: 'local-only', url: undefined, pending: ['interrupted'], uncertain: false },
     { mode: 'connected', url: 'https://example.test', pending: [], uncertain: true },

@@ -1,11 +1,12 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, hash, sign } from 'node:crypto';
-import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import WebSocket from 'ws';
 import { toApiError } from '../errors.js';
 import { DeviceBroker } from './broker.js';
+import { writeDeviceState } from './state-file.js';
 import { DEVICE_PROTOCOL, HEARTBEAT_MS, MAX_FRAME_BYTES, deviceHelloPayload, type ComputerDeviceStatus, type DeviceRequest, type DeviceResult, type OrchestratorFrame } from './protocol.js';
 
 interface Identity { origin: string; private_key: string; public_key: string; device_id?: string; connect_url?: string; pairing_key_digest?: string }
@@ -116,8 +117,7 @@ export class DeviceConnector {
   }
 
   private async save() {
-    await writeFile(`${this.options.stateFile}.tmp`, JSON.stringify(this.identity), { mode: 0o600 });
-    await rename(`${this.options.stateFile}.tmp`, this.options.stateFile);
+    await writeDeviceState(this.options.stateFile, JSON.stringify(this.identity));
   }
 
   private connect() {

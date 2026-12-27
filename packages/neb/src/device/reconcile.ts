@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { open, readFile, rename, unlink } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { open, readFile, unlink } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { writeDeviceState } from './state-file.js';
 
 /** Local operator action, never exposed as a remote tool or automatic recovery. */
 export async function reconcileDevice(stateFile: string, confirmedIdle: boolean) {
@@ -21,13 +22,7 @@ export async function reconcileDevice(stateFile: string, confirmedIdle: boolean)
         (ledger.uncertain !== undefined && typeof ledger.uncertain !== 'boolean'))
       throw new Error('Invalid fencing ledger; cannot reconcile');
     const next = { fence: ledger.fence + 1, pending: [], uncertain: false };
-    const file = await open(`${ledgerFile}.tmp`, 'w', 0o600);
-    try { await file.writeFile(JSON.stringify(next)); await file.sync(); } finally { await file.close(); }
-    await rename(`${ledgerFile}.tmp`, ledgerFile);
-    if (process.platform !== 'win32') {
-      const directory = await open(dirname(ledgerFile), 'r');
-      try { await directory.sync(); } finally { await directory.close(); }
-    }
+    await writeDeviceState(ledgerFile, JSON.stringify(next));
     return { reconciled: true, fence: next.fence };
   } finally { await lock.close(); await unlink(`${stateFile}.lock`); }
 }

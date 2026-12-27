@@ -1,7 +1,10 @@
 #!/usr/bin/env node
-import { readFile, writeFile, chmod } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { readFile, rename, unlink } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
+import { root } from '@openclaw/fs-safe';
 
 const usage = `Registered-device pilot client (Node 24+)
   ozwell-orchestrator device-admin (--token-file <file> | --env-file <file>) --user <owner> [--agent <name>] <command>
@@ -23,6 +26,24 @@ Options: --url <origin> (default http://127.0.0.1:8080), --ttl-ms <1000..300000>
 With --env-file, use ORCHESTRATOR_TOKEN from the specified server configuration.
 The management token and trusted owner/agent headers are a pilot trust boundary;
 they are not individual-user OAuth credentials. No credential is placed in a URL.`;
+
+// Replacing the inode keeps existing readers and symlink targets away from the
+// new secret. Stage beside the destination so publication is one atomic rename.
+async function writePrivateFile(path: string, contents: string) {
+  const parent = dirname(path);
+  const dir = await root(parent, { mutationSymlinks: 'reject' });
+  const name = `.ozwell-${randomUUID()}.tmp`;
+  const temporary = join(parent, name);
+  // Exclusive creation with 0600 on POSIX and a protected ACL on Windows.
+  // Only clean up a file we successfully created, never another writer's file.
+  await dir.create(name, contents, { private: true, durable: 'file', mkdir: false });
+  try {
+    await rename(temporary, path);
+  } catch (error) {
+    await unlink(temporary).catch(() => undefined);
+    throw error;
+  }
+}
 
 export async function deviceAdmin(argv: string[], output: (text: string) => void = text => process.stdout.write(`${text}\n`)) {
   if (argv.includes('--help') || argv.includes('-h')) { output(usage); return; }
@@ -92,11 +113,11 @@ export async function deviceAdmin(argv: string[], output: (text: string) => void
   const result = await response.json() as any;
   if (!response.ok) throw new Error(`${response.status}: ${result.error?.reason || 'request_failed'}: ${result.error?.message || 'request failed'}`);
   if (command === 'enroll') {
-    await writeFile(options.out!, `${result.token}\n`, { mode: 0o600 }); await chmod(options.out!, 0o600);
+    await writePrivateFile(options.out!, `${result.token}\n`);
     output(JSON.stringify({ token_file: options.out, expires_at: result.expires_at, enroll_url: result.enroll_url }, null, 2));
   } else {
     if (['acquire', 'renew'].includes(command)) {
-      await writeFile(options['lease-file']!, `${JSON.stringify(result)}\n`, { mode: 0o600 }); await chmod(options['lease-file']!, 0o600);
+      await writePrivateFile(options['lease-file']!, `${JSON.stringify(result)}\n`);
     }
     output(JSON.stringify(result, null, 2));
   }

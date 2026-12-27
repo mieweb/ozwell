@@ -387,10 +387,12 @@ device_admin --user alice enroll --out /tmp/ozwell-device-enrollment
 ```
 
 The credential is owner-bound, single-use and expires after five minutes by
-default. The CLI writes it to a private file. Securely transfer that file to the
-target device if it runs elsewhere; the management token stays with the
-operator. For a remote Orchestrator, add `--url https://orchestrator.example.com`
-to administrative commands.
+default. The CLI creates a private file and atomically replaces the entry at
+`--out`. It writes `--lease-file` the same way. An existing symlink is replaced
+and its target stays unchanged. Use a directory only the operator can modify.
+Securely transfer the enrollment file to the target device if it runs elsewhere.
+Keep the management token with the operator. For a remote Orchestrator, add
+`--url https://orchestrator.example.com` to administrative commands.
 
 On the target, install Neb and its backend, then review local sharing using the
 instructions in [neb.md](neb.md). Run the connector under the target OS account.

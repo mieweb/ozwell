@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { ApiError, toApiError } from '../errors.js';
 import { trackDesktopDispatch } from './dispatch.js';
+import { writeDeviceState } from './state-file.js';
 import { MAX_FRAME_BYTES, type DesktopLease, type DeviceRequest } from './protocol.js';
 import { DESKTOP_READS, DESKTOP_TOOLS, FILE_TOOLS, SHELL_TOOLS } from './session-info.js';
 
@@ -61,13 +62,7 @@ export class DeviceBroker {
     const content = JSON.stringify({ fence: this.fence, pending, uncertain: this.uncertain });
     const task = this.writes.then(async () => {
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
-      const file = await open(`${this.path}.tmp`, 'w', 0o600);
-      try { await file.writeFile(content); await file.sync(); } finally { await file.close(); }
-      await rename(`${this.path}.tmp`, this.path);
-      if (process.platform !== 'win32') {
-        const directory = await open(dirname(this.path), 'r');
-        try { await directory.sync(); } finally { await directory.close(); }
-      }
+      await writeDeviceState(this.path, content);
     });
     this.writes = task;
     return task;

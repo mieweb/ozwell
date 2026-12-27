@@ -160,6 +160,12 @@ For automatic token generation, leave the token path absent. Neb refuses to
 write a secret into an existing empty file. If you supply your own token file,
 restrict read access to the daemon account.
 
+Keep connector state in a directory only the daemon account can modify.
+Neb writes new identities and lease ledgers to private files and atomically
+replaces the previous entries. This does not change an existing identity
+that Neb only reads. If others could read its private key, revoke the device
+and enroll again with a fresh identity.
+
 On Windows, `~` is the daemon account's home, normally `$env:USERPROFILE`.
 Separate users have separate home defaults. Simultaneous agents under one account
 need separate ports, token files, connector state and, where intended, policy
