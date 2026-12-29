@@ -110,10 +110,13 @@ describe('browser desktop over the outbound Neb channel', () => {
     expect((await f.app.inject({ url: '/api/v1/devices', headers: { cookie } })).statusCode).toBe(401);
     expect(page.headers['cache-control']).toContain('no-store');
     expect(page.headers['content-security-policy']).toContain("frame-ancestors 'none'");
-    expect(page.body).toContain('/desktop-assets/native.js');
-    const script = await f.app.inject({ url: '/desktop-assets/native.js', headers: { cookie } });
-    expect(script.statusCode).toBe(200);
-    expect(script.headers['content-type']).toContain('javascript');
+    for (const file of ['native.js', 'keyboard.js', 'viewport.js']) {
+      expect(page.body).toContain('/desktop-assets/' + file);
+      const script = await f.app.inject({ url: '/desktop-assets/' + file, headers: { cookie } });
+      expect(script.statusCode).toBe(200);
+      expect(script.headers['content-type']).toContain('javascript');
+      expect(script.headers['cache-control']).toContain('no-store');
+    }
     expect(page.body).not.toMatch(/operator-secret|local-neb-secret|__Host-session=alice/);
     expect(f.broker.current()).toBeNull();
     expect((await f.post('open', {}, { origin })).statusCode).toBe(401);
@@ -152,6 +155,9 @@ describe('browser desktop over the outbound Neb channel', () => {
     const type = { action: 'type', text: 'Sample' };
     expect((await f.post('input', { viewer, kind: 'keyboard', sequence: 2, event: type })).statusCode).toBe(200);
     expect(f.keyboard).toHaveBeenCalledWith(expect.objectContaining(type), expect.anything());
+    const paste = { action: 'hotkey', keys: ['super', 'v'] };
+    expect((await f.post('input', { viewer, kind: 'keyboard', sequence: 3, event: paste })).statusCode).toBe(200);
+    expect(f.keyboard).toHaveBeenCalledWith(expect.objectContaining(paste), expect.anything());
     expect((await f.post('release', { viewer })).statusCode).toBe(200);
     expect(f.broker.current()).toBeNull();
     expect((await f.post('frame', { viewer })).statusCode).toBe(403);

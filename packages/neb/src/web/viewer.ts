@@ -6,13 +6,13 @@ export const viewerKeys = [
   ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)),
 ];
 
-// Both servers serve this shell and the same two static assets. Credentials,
+// Both servers serve this shell and the same static assets. Credentials,
 // device names and frame data are never interpolated into the page.
 export function viewerHtml(relay: boolean, viewOnly = false) {
   const assets = relay ? '/desktop-assets' : '/static';
   return `<!doctype html>
 <html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
 <title>Neb desktop</title><link rel="stylesheet" href="${assets}/native.css">
 </head>
 <body data-relay="${relay}" data-view-only="${viewOnly}" data-keys="${viewerKeys.join(' ')}">
@@ -28,11 +28,12 @@ export function viewerHtml(relay: boolean, viewOnly = false) {
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 3 6 17 3-7 7-3Z"/></svg>
       <span>Enable control</span>
     </button>
+    <button id="keyboard" aria-controls="keys" aria-expanded="false" title="Keyboard and clipboard" aria-label="Keyboard and clipboard" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="5" width="22" height="14" rx="2"/><path d="M5 9h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1M5 12h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1M8 15h8"/></svg>
+      <span>Keyboard</span>
+    </button>
     <button id="pause" title="Pause viewing" aria-label="Pause viewing" disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>
-    </button>
-    <button id="fit" title="Show actual size" aria-label="Show actual size" aria-pressed="false" disabled>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m8 14 8-4m-3-1 3 1-1 3m-6-2-1 3 3 1"/></svg>
     </button>
     <button id="fullscreen" title="Full screen" aria-label="Full screen">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg>
@@ -52,11 +53,51 @@ export function viewerHtml(relay: boolean, viewOnly = false) {
     <button id="retry" hidden>Reconnect</button>
   </section>
 </main>
+<section id="keys" hidden aria-label="Remote keyboard">
+  <div class="keyrow" id="keyrow">
+    <textarea id="keyboardInput" rows="1" aria-label="Type or paste text from this device" placeholder="Type or paste from this device" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false"></textarea>
+    <div class="keygroup" role="group" aria-label="Remote clipboard">
+      <span>Remote</span>
+      <button id="cut" title="Cut on the remote desktop">Cut</button>
+      <button id="copy" title="Copy on the remote desktop">Copy</button>
+      <button id="paste" title="Paste on the remote desktop">Paste</button>
+    </div>
+    <div class="keygroup" role="group" aria-label="Remote keys">
+      <button data-key="Tab">Tab</button>
+      <button data-key="ArrowLeft" aria-label="Left arrow">←</button>
+      <button data-key="ArrowRight" aria-label="Right arrow">→</button>
+      <button data-key="ArrowUp" aria-label="Up arrow">↑</button>
+      <button data-key="ArrowDown" aria-label="Down arrow">↓</button>
+      <button data-key="Backspace" aria-label="Backspace">⌫</button>
+      <button data-key="Enter">Enter</button>
+    </div>
+  </div>
+  <div id="review" hidden>
+    <label for="textDraft">Review before sending. Line breaks and tabs can submit commands or change fields.</label>
+    <span id="keyError" role="alert"></span>
+    <textarea id="textDraft" rows="2" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+    <button id="cancelText">Cancel</button>
+    <button id="sendText">Send text</button>
+  </div>
+</section>
 <footer>
   <span id="status" role="status">Checking the desktop session…</span>
   <span id="size"></span>
+  <div class="zoom" role="group" aria-label="Desktop zoom">
+    <button id="zoomOut" title="Zoom out" aria-label="Zoom out" disabled>−</button>
+    <button id="fit" title="Show actual size" aria-label="Show actual size" aria-pressed="false" disabled>
+      <span id="zoomLevel">—</span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6"/></svg>
+    </button>
+    <button id="zoomIn" title="Zoom in" aria-label="Zoom in" disabled>+</button>
+    <button id="pan" title="Drag to pan" aria-label="Drag to pan" aria-pressed="false" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 11V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v6a7 7 0 0 1-7 7h-1c-3 0-4-1-6-4l-3-5c-1-2 1-3 3-2l2 2Z"/></svg>
+    </button>
+  </div>
   ${relay ? '<a href="/#devices">Back to devices</a>' : '<a href="/api/v1/session">Session</a><a href="/api/v1/capabilities">Capabilities</a><a href="/api/docs">API docs</a>'}
 </footer>
+<script src="${assets}/viewport.js"></script>
+<script src="${assets}/keyboard.js"></script>
 <script type="module" src="${assets}/native.js"></script>
 </body></html>`;
 }

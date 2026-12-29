@@ -414,7 +414,12 @@ describe('native backend server boundary', () => {
   it('shows the native desktop viewer and refuses VNC explicitly', async () => {
     const page = await app.inject({ url: '/', headers: auth });
     expect(page.statusCode).toBe(200);
-    expect(page.body).toContain('src="/static/native.js"');
+    for (const file of ['native.js', 'keyboard.js', 'viewport.js']) {
+      expect(page.body).toContain(`src="/static/${file}"`);
+      const script = await app.inject({ url: '/static/' + file, headers: auth });
+      expect(script.statusCode).toBe(200);
+      expect(script.headers['content-type']).toContain('javascript');
+    }
     const preview = await app.inject({ url: '/static/native.js', headers: auth });
     expect(preview.statusCode).toBe(200);
     expect(preview.body).toContain('/api/v1/screenshot');

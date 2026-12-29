@@ -128,11 +128,15 @@ Select **Desktop** when configuring Neb and run it in the unlocked OS session yo
 * **From another computer**, sign in to the Orchestrator that owns the pairing and choose **Open desktop** next to the online device. The [relay](orchestrator.md#relay-a-desktop-through-the-firewall) uses Neb's outbound connection. Both services need builds with viewer support. If the link is missing, check the device version, connection and sharing choices.
 * **On the device**, use the private URL Neb prints at startup. To open it automatically without connecting to Orchestrator, run `npx ozwell neb --local-only --open`.
 
-The browser refreshes the image automatically. Choose **Enable control** to move the pointer, click, right-click, scroll, type and use common shortcuts. Escape or switching focus away from the browser turns input off. You can still watch the desktop. Use the toolbar to switch between fit, actual image size and full screen.
+The browser refreshes the image automatically. Choose **Enable control**, then click or tap a field on the shared desktop. Use your physical keyboard or open **Keyboard** to type from a phone or tablet. The keyboard panel also has Tab, arrow, Backspace and Enter keys. Press Escape or switch away from the browser to turn input off.
+
+* To cut, copy or paste **on the remote computer**, use the buttons labeled **Remote** in the keyboard panel. With the desktop canvas focused, the usual Command or Ctrl shortcuts also use the remote clipboard.
+* To send **text from this device**, paste into the keyboard panel's text field. Single-line text goes to the focused remote application immediately. Review line breaks and tabs before choosing **Send text**. They can submit commands or change fields. Send up to 2,048 UTF-16 code units per paste. The viewer never reads the remote clipboard back to your device.
+* Pinch or use **+** and **−** to zoom. Click the percentage to switch between fit and actual size. On a zoomed desktop, swipe to pan, scroll with a trackpad or wheel, or select the hand tool and drag. Turn the hand tool off to click again. Hold Alt or Option while scrolling to scroll the remote application when zoomed. At fit, ordinary scrolling goes to the remote application.
 
 Opening the remote viewer reserves the desktop even while input is off. **Pause viewing** or switch tabs to clear the image and release the reservation. Select **Resume viewing** to start again. If the computer locks or the connection drops, check the computer before reconnecting. An input sent just before disconnection may have taken effect.
 
-The viewer refreshes session-checked JPEG images up to 1,600 pixels on the longest edge. Refresh speed depends on the network and capture time. The viewer supports individual clicks and key actions. Dragging, held keys, audio and clipboard sync are unavailable.
+The viewer refreshes session-checked JPEG images up to 1,600 pixels on the longest edge. Refresh speed depends on the network and capture time. The viewer supports individual clicks and key actions. Remote drag-and-drop, held keys, audio and clipboard sync are unavailable.
 
 Start Neb with `--view-only` to disable control through the Orchestrator viewer and the local HTTP pointer and keyboard endpoints. This setting leaves separately authorized MCP, accessibility, shell and file operations unchanged. Keep your local API token private.
 

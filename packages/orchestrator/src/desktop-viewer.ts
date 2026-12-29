@@ -8,7 +8,7 @@ import { DeviceError } from './device-store.ts';
 
 const page = '/devices/:id/desktop';
 const actionRoute = page + '/:action';
-const assets = ['/desktop-assets/native.js', '/desktop-assets/native.css'];
+const assets = ['native.js', 'native.css', 'keyboard.js', 'viewport.js'].map(file => '/desktop-assets/' + file);
 export const isDesktopRoute = (route?: string) => route === page || route === actionRoute || assets.includes(route ?? '');
 
 const ttl = 20_000;

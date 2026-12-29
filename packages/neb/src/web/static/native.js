@@ -6,12 +6,24 @@ const control = el('control');
 const pause = el('pause');
 const login = el('login');
 const retry = el('retry');
-const namedKeys = new Set(document.body.dataset.keys.split(' '));
+// Allow time for a per-character native typing delay within the relay deadline.
+const textBatch = 128;
+const maxPending = 24;
 const rejectedToken = !remote && new URLSearchParams(location.search).has('token');
 if (rejectedToken) history.replaceState(null, '', location.pathname);
 let session;
 let releasing;
 let controlling = false;
+const keyboard = setupKeyboard({
+  el, screen, isControlling: () => controlling, backend: () => session?.backend,
+  batchSize: textBatch, available: () => maxPending - session.queue.length,
+  send: event => enqueue('keyboard', event),
+  release: releaseControl,
+});
+const viewport = setupViewport({
+  viewport: el('viewport'), screen, fit: el('fit'), zoomIn: el('zoomIn'), zoomOut: el('zoomOut'),
+  zoomLevel: el('zoomLevel'), pan: el('pan'), isControlling: () => controlling, focusInput: keyboard.focus,
+});
 
 async function request(url, body, { keepalive = false, timeout = 12000 } = {}) {
   const response = await fetch(url, {
@@ -35,9 +47,16 @@ function setControl(on) {
   document.body.classList.toggle('controlling', on);
   control.setAttribute('aria-pressed', String(on));
   control.querySelector('span').textContent = on ? 'Release control' : session?.canControl === false ? 'View only' : 'Enable control';
-  el('status').textContent = on ? 'Controlling the desktop. Press Escape to release.' :
+  el('status').textContent = on ? 'Open Keyboard to paste. Pinch to zoom. Esc to release.' :
     session?.canControl ? 'Viewing only. Enable control to use your mouse and keyboard.' : 'View only';
-  if (on) screen.focus({ preventScroll: true });
+  keyboard.setControl(on);
+  viewport.refresh();
+}
+
+function releaseControl() {
+  setControl(false);
+  // A stray Space or Enter must not re-enable input after release.
+  screen.focus({ preventScroll: true });
 }
 
 function release(s) {
@@ -59,7 +78,8 @@ function stop(error) {
   screen.width = screen.height = 0;
   el('viewport').hidden = true;
   document.body.classList.remove('live');
-  control.disabled = pause.disabled = el('fit').disabled = true;
+  viewport.reset();
+  control.disabled = pause.disabled = true;
   el('size').textContent = '';
   el('notice').hidden = false;
   const signIn = error?.unauthorized;
@@ -123,7 +143,8 @@ async function capture(s) {
   const frame = await createImageBitmap(await response.blob());
   try {
     if (session !== s) return;
-    if (screen.width !== frame.width || screen.height !== frame.height) {
+    const resized = screen.width !== frame.width || screen.height !== frame.height;
+    if (resized) {
       screen.width = frame.width;
       screen.height = frame.height;
       el('size').textContent = `${frame.width} × ${frame.height}`;
@@ -136,8 +157,9 @@ async function capture(s) {
       document.body.classList.add('live');
       el('state').textContent = 'Live';
       control.disabled = !s.canControl;
-      pause.disabled = el('fit').disabled = false;
+      pause.disabled = false;
     }
+    if (!s.lastFrame || resized) viewport.refresh();
     s.lastFrame = performance.now();
   } finally { frame.close(); }
 }
@@ -175,12 +197,12 @@ function enqueue(kind, event) {
   const queue = session.queue;
   const last = queue.at(-1)?.event;
   if (last?.action === 'move') queue.pop();
-  if (event.action === 'type' && last?.action === 'type' && last.text.length < 256) last.text += event.text;
+  if (event.action === 'type' && last?.action === 'type' && last.text.length + event.text.length <= textBatch) last.text += event.text;
   else if (event.action === 'scroll' && last?.action === 'scroll' && last.screenshot_id === event.screenshot_id) {
     last.dx = clamp(last.dx + event.dx, -20, 20);
     last.dy = clamp(last.dy + event.dy, -20, 20);
   } else queue.push({ kind, event });
-  if (queue.length > 24) { stop(new Error('Input fell behind. Check the desktop before continuing.')); return; }
+  if (queue.length > maxPending) { stop(new Error('Input fell behind. Check the desktop before continuing.')); return; }
   void pump(session);
 }
 
@@ -195,7 +217,7 @@ function pointer(e, event) {
 
 screen.addEventListener('click', e => {
   if (!controlling) return;
-  screen.focus({ preventScroll: true });
+  keyboard.focus();
   pointer(e, { action: 'click', button: 'left' });
 });
 screen.addEventListener('contextmenu', e => {
@@ -214,37 +236,10 @@ screen.addEventListener('wheel', e => {
   const lines = delta => Math.sign(delta) * clamp(Math.round(Math.abs(delta) / (e.deltaMode ? 1 : 45)), 1, 20);
   pointer(e, { action: 'scroll', dx: lines(e.deltaX), dy: lines(e.deltaY) });
 }, { passive: false });
-document.addEventListener('keydown', e => {
-  if (!controlling || e.key !== 'Escape') return;
-  e.preventDefault();
-  setControl(false);
-  control.focus();
-});
-screen.addEventListener('keydown', e => {
-  if (!controlling || e.isComposing) return;
-  const printable = [...e.key].length === 1 && !/[\x00-\x1f\x7f]/.test(e.key);
-  if (!printable && !namedKeys.has(e.key)) return;
-  e.preventDefault();
-  if (printable && ((!e.ctrlKey && !e.altKey && !e.metaKey) || e.getModifierState('AltGraph'))) {
-    enqueue('keyboard', { action: 'type', text: e.key });
-    return;
-  }
-  const mods = [e.ctrlKey && 'ctrl', e.altKey && 'alt', e.shiftKey && 'shift', e.metaKey && 'super'].filter(Boolean);
-  if (printable && !/^[ -~]$/.test(e.key)) return;
-  const key = printable ? e.key.toLowerCase() : e.key;
-  enqueue('keyboard', mods.length ? { action: 'hotkey', keys: [...mods, key] } : { action: 'press', key });
-});
-
-control.onclick = () => setControl(!controlling);
+control.onclick = () => controlling ? releaseControl() : setControl(true);
 pause.onclick = () => stop();
 retry.onclick = start;
 function label(button, value) { button.title = value; button.setAttribute('aria-label', value); }
-el('fit').onclick = () => {
-  const actual = el('viewport').classList.toggle('actual');
-  el('fit').setAttribute('aria-pressed', String(actual));
-  label(el('fit'), actual ? 'Fit to window' : 'Show actual size');
-  if (controlling) screen.focus({ preventScroll: true });
-};
 const full = el('fullscreen');
 full.hidden = !document.fullscreenEnabled;
 full.onclick = async () => {
@@ -255,7 +250,7 @@ full.onclick = async () => {
 };
 document.addEventListener('fullscreenchange', () => {
   label(full, document.fullscreenElement ? 'Exit full screen' : 'Full screen');
-  if (controlling) screen.focus({ preventScroll: true });
+  if (controlling) keyboard.focus();
 });
 window.addEventListener('blur', () => { if (controlling) setControl(false); });
 window.addEventListener('pagehide', () => stop());
