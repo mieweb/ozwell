@@ -32,6 +32,7 @@ export class WindowsDesktop implements DesktopBackend {
   readonly presence = new Presence(this.bus);
   readonly registry = new ScreenshotRegistry();
   private connected = false;
+  private readyEpoch = -1;
   private stopped = false;
   private recovery?: Promise<void>;
   private lastError: string | null = 'Windows desktop has not connected';
@@ -64,10 +65,10 @@ export class WindowsDesktop implements DesktopBackend {
     };
   }
 
-  private async readSession(): Promise<DesktopSessionStatus> {
+  private async readSession(fresh = false): Promise<DesktopSessionStatus> {
     if (this.stopped) return { ...this.session, state: 'unavailable', reason: 'Windows desktop stopped' };
     let next: DesktopSessionStatus;
-    try { next = await this.probe(); }
+    try { next = await this.probe({ fresh }); }
     catch { next = { state: 'unknown', session_id: this.session.session_id, session_generation: this.session.session_generation, reason: 'Windows session probe failed' }; }
     if (next.state !== this.session.state || next.session_id !== this.session.session_id || next.session_generation !== this.session.session_generation) {
       this.sessionEpoch++;
@@ -81,8 +82,8 @@ export class WindowsDesktop implements DesktopBackend {
 
   async sessionStatus(): Promise<DesktopSessionStatus> {
     const session = await this.readSession();
-    if (session.state !== 'available' || (this.connected && this.geometry.width > 0)) return session;
-    // A locked startup has no driver or geometry. Share one read-only refresh
+    if (session.state !== 'available' || (this.connected && this.readyEpoch === this.sessionEpoch)) return session;
+    // A new login or unlock needs fresh geometry. Share one read-only refresh
     // across status probes, even if the driver outlives the heartbeat deadline.
     if (!this.recovery) {
       let timer: NodeJS.Timeout;
@@ -106,7 +107,7 @@ export class WindowsDesktop implements DesktopBackend {
   }
 
   async requireAvailable(): Promise<DesktopSessionStatus> {
-    const session = await this.readSession();
+    const session = await this.readSession(true);
     if (session.state !== 'available') throw new ApiError('target_unavailable', session.reason ?? `Windows desktop session is ${session.state}`, { feature: 'desktop' });
     return session;
   }
@@ -203,6 +204,7 @@ export class WindowsDesktop implements DesktopBackend {
   }
   private updateGeometry(width: number, height: number, scale = this.geometry.scale) {
     if (![width, height, scale].every(value => Number.isFinite(value) && value > 0)) throw unsupported('screenshot', 'Cua Driver returned invalid primary-display geometry');
+    this.readyEpoch = this.sessionEpoch;
     if (width !== this.geometry.width || height !== this.geometry.height || scale !== this.geometry.scale) {
       this.geometry = { width, height, scale };
       this.geometryEpoch++;
@@ -211,11 +213,12 @@ export class WindowsDesktop implements DesktopBackend {
   }
   private async refresh(guard?: SessionGuard) {
     const screen = await this.nativeCall(client => client.screen(), guard);
+    if (guard) this.requireEpoch(guard);
     this.updateGeometry(screen.width, screen.height, screen.scale);
   }
 
   status(): DesktopStatus {
-    const ready = this.connected && this.geometry.width > 0 && this.session.state === 'available';
+    const ready = this.connected && this.readyEpoch === this.sessionEpoch && this.session.state === 'available';
     const reason = this.session.state === 'available' ? this.lastError ?? 'Windows desktop is not connected' : this.session.reason ?? `Windows desktop session is ${this.session.state}`;
     const feature = (available: boolean, limitation: string) => ({ available, limitation: available ? limitation : reason });
     return {

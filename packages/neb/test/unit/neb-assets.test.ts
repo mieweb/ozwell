@@ -7,10 +7,12 @@ import type { ReadStream, WriteStream } from 'node:tty';
 import pino from 'pino';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { DesktopBackend } from '../../src/backend.js';
 import { defaults, loadConfig } from '../../src/config.js';
+import { createNebRuntime } from '../../src/device/runtime.js';
 import { buildServer, type AppContext } from '../../src/server.js';
 import { buildMcp } from '../../src/mcp/server.js';
-import { ASSETS, type Asset } from '../../src/neb/assets.js';
+import { allowsTool, ASSETS, type Asset } from '../../src/neb/assets.js';
 import { configureSharing, loadSharing } from '../../src/neb/sharing.js';
 import { chooseAssets } from '../../src/neb/menu.js';
 import { UnsharedDesktop } from '../../src/neb/unshared-desktop.js';
@@ -57,14 +59,14 @@ describe('computer and Neb installation choices', () => {
     expect(() => loadConfig({}, ['--no-auth'], 'neb')).toThrow('authentication');
   });
 
-  it('defaults all assets on, persists opt-outs exactly, and rejects malformed policy', async () => {
+  it('distinguishes a missing policy from saved choices and rejects malformed policy', async () => {
     const dir = await directory(); const path = join(dir, 'sharing.json');
-    expect((await loadSharing(path)).assets).toEqual([...ASSETS]);
+    expect(await loadSharing(path)).toBeUndefined();
     await configureSharing(['--share', 'shell', '--sharing-file', path]);
-    expect((await loadSharing(path)).assets).toEqual(['shell']);
+    expect((await loadSharing(path))?.assets).toEqual(['shell']);
     expect((await stat(path)).mode & 0o777).toBe(0o600);
     await configureSharing(['--share', 'none', '--sharing-file', path]);
-    expect((await loadSharing(path)).assets).toEqual([]);
+    expect((await loadSharing(path))?.assets).toEqual([]);
     const saved = await readFile(path, 'utf8');
     await expect(configureSharing(['--share', 'desktop,unknown', '--sharing-file', path])).rejects.toThrow('Choose');
     expect(await readFile(path, 'utf8')).toBe(saved);
@@ -137,5 +139,64 @@ describe('Neb enforces owner choices on all local transports', () => {
       }
       for (const url of ['/api/v1/logs/entries', '/api/v1/traces', '/api/v1/events', '/api/v1/browser/cookies', '/api/v1/metrics']) expect((await app.inject({ url, headers: auth })).statusCode, url).toBe(403);
     } finally { await client.close(); await server.close(); await app.close(); await desktop.stop(); }
+  });
+});
+
+describe('Neb application launch permissions', () => {
+  it.each<{ assets: Asset[]; exec: boolean; allowed: boolean }>([
+    { assets: ['desktop', 'files'], exec: true, allowed: false },
+    { assets: ['desktop', 'shell'], exec: false, allowed: false },
+    { assets: ['shell'], exec: true, allowed: false },
+    { assets: ['desktop', 'shell'], exec: true, allowed: true },
+  ])(
+    'enforces desktop, shell and exec for X11 launches (assets=$assets, exec=$exec)', async ({ assets, exec, allowed }) => {
+      const dir = await directory();
+      const desktop: DesktopBackend = new UnsharedDesktop('x11');
+      desktop.sessionStatus = async () => ({ state: 'available', session_id: 'test', session_generation: '1' });
+      const launch = vi.spyOn(desktop, 'launchApp').mockResolvedValue({ pid: 42 });
+      const open = vi.spyOn(desktop, 'open').mockResolvedValue({ pid: 43 });
+      const ctx: AppContext = {
+        config: { ...defaults('neb'), backend: 'x11', sharedAssets: assets, exec, tokenFile: join(dir, 'token'), fsRoot: dir },
+        desktop, log: pino({ level: 'silent' }), token: 'test-owner', version: 'test', a11y: null, ptyAvailable: false,
+      };
+      const runtime = createNebRuntime(ctx, join(dir, 'device'));
+      ctx.broker = runtime.broker;
+      await runtime.broker.start();
+      const app = await buildServer(ctx);
+      const server = buildMcp(ctx, () => ({ name: 'tester', kind: 'agent' }));
+      const client = new Client({ name: 'launch-test', version: '1' });
+      const [ct, st] = InMemoryTransport.createLinkedPair();
+      try {
+        await server.connect(st); await client.connect(ct);
+        const args = { command: 'fixture', args: ['sample'] };
+        const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers: auth, payload });
+        expect((await post('/api/v1/apps/launch', args)).statusCode).toBe(allowed ? 200 : 403);
+        expect((await post('/api/v1/open', { target: 'sample' })).statusCode).toBe(allowed ? 200 : 403);
+        expect(open).toHaveBeenCalledTimes(allowed ? 1 : 0);
+        expect((await client.listTools()).tools.some(tool => tool.name === 'launch_app')).toBe(allowed);
+        expect((await runtime.status()).tools.includes('launch_app')).toBe(allowed);
+        const call = { name: 'launch_app', arguments: args };
+        expect((await client.callTool(call)).isError === true).toBe(!allowed);
+        expect(launch).toHaveBeenCalledTimes(allowed ? 2 : 0);
+        if (assets.includes('desktop')) {
+          const request = { type: 'request', caller_id: 'routed' } as const;
+          const execute = vi.fn(runtime.call.bind(runtime));
+          await runtime.broker.handle({ ...request, id: 'lease', action: 'acquire', ttl_ms: 30_000 }, execute);
+          const lease = runtime.broker.current()!;
+          const routed = runtime.broker.handle({ ...request, id: 'launch', action: 'call', ...call, lease_id: lease.id, fence: lease.fence }, execute);
+          if (allowed) await expect(routed).resolves.toHaveProperty('content');
+          else await expect(routed).rejects.toMatchObject({ reason: 'permission_denied' });
+          expect(execute).toHaveBeenCalledTimes(allowed ? 1 : 0);
+          expect(launch).toHaveBeenCalledTimes(allowed ? 3 : 0);
+        }
+      } finally {
+        await client.close(); await server.close(); await app.close();
+        await runtime.broker.stop(); await runtime.close?.(); await desktop.stop();
+      }
+    },
+  );
+
+  it.each(['macos', 'windows'] as const)('keeps unsupported %s launch out of Neb tool inventory', backend => {
+    expect(allowsTool({ ...defaults('neb'), backend }, 'launch_app')).toBe(false);
   });
 });

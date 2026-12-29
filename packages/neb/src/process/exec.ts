@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { ApiError } from '../errors.js';
 import { withSpan } from '../tracing.js';
 import { commandPlan, killCommandTree } from './job-worker.js';
@@ -11,6 +12,13 @@ export interface ExecRequest {
   timeout_ms?: number;
   stdin?: string;
   shell?: boolean;
+}
+
+/** Shell commands are complete command lines. Separate arguments require direct execution. */
+export function validateCommandArgs({ shell, args }: Pick<ExecRequest, 'shell' | 'args'>) {
+  if (shell && args?.length) {
+    throw new ApiError('invalid_request', 'Cannot combine shell=true with nonempty args. Supply a complete shell command or use shell=false for literal arguments.');
+  }
 }
 
 export interface ExecResult {
@@ -40,11 +48,13 @@ export function runCommand(req: ExecRequest, display: string | undefined, onChun
 }
 
 function run(req: ExecRequest, display: string | undefined, onChunk?: (c: ExecChunk) => void, signal?: AbortSignal): Promise<ExecResult> {
+  validateCommandArgs(req);
   const started = Date.now();
   return new Promise((resolve, reject) => {
-    const useShell = req.shell ?? ((!req.args || req.args.length === 0) && /[\s|&;<>$`*?]/.test(req.cmd));
-    // Own process group so a timeout kills the whole tree, not just the shell.
-    const opts = { cwd: req.cwd, env: { ...process.env, ...(display ? { DISPLAY: display } : {}), ...req.env }, detached: true, windowsHide: true };
+    const useShell = req.shell ?? (!req.args?.length && (process.platform === 'win32' || /[\s|&;<>$`*?]/.test(req.cmd)));
+    // POSIX cancellation signals the process group. Windows uses taskkill /T
+    // and needs redirected PowerShell streams to remain attached.
+    const opts = { cwd: req.cwd, env: { ...process.env, ...(display ? { DISPLAY: display } : {}), ...req.env }, detached: process.platform !== 'win32', windowsHide: true };
     const command = commandPlan(req.cmd, req.args, useShell);
     const child = spawn(command.file, command.args, opts);
     let out = '', err = '', size = 0, truncated = false, timedOut = false;
@@ -60,15 +70,30 @@ function run(req: ExecRequest, display: string | undefined, onChunk?: (c: ExecCh
     const abort = () => killTree();
     signal?.addEventListener('abort', abort);
     if (signal?.aborted) abort();
-    const collect = (stream: 'stdout' | 'stderr') => (b: Buffer) => {
-      const s = b.toString('utf8');
-      onChunk?.({ stream, data: s });
-      if (size + b.length > MAX_OUTPUT) { truncated = true; return; }
-      size += b.length;
-      if (stream === 'stdout') out += s; else err += s;
+    const collect = (stream: 'stdout' | 'stderr') => {
+      const decoder = new StringDecoder('utf8');
+      let clipped = false;
+      const emit = (data: string) => {
+        if (!data) return;
+        onChunk?.({ stream, data });
+        if (!clipped) {
+          if (stream === 'stdout') out += data; else err += data;
+        }
+      };
+      child[stream].on('data', (bytes: Buffer) => {
+        // Count raw bytes across both pipes. A character straddling the cap
+        // belongs only to the live stream, which continues past the cap.
+        const keep = Math.min(bytes.length, MAX_OUTPUT - size);
+        size += keep;
+        if (keep) emit(decoder.write(bytes.subarray(0, keep)));
+        if (keep < bytes.length) {
+          truncated = clipped = true;
+          if (onChunk) emit(decoder.write(bytes.subarray(keep)));
+        }
+      });
+      return () => emit(decoder.end());
     };
-    child.stdout.on('data', collect('stdout'));
-    child.stderr.on('data', collect('stderr'));
+    const flushOut = collect('stdout'), flushErr = collect('stderr');
     child.stdin.on('error', () => { /* short-lived commands may exit before reading stdin */ });
     if (req.stdin !== undefined) child.stdin.end(req.stdin); else child.stdin.end();
     child.once('error', (e: NodeJS.ErrnoException) => {
@@ -90,6 +115,8 @@ function run(req: ExecRequest, display: string | undefined, onChunk?: (c: ExecCh
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       await terminating;
+      flushOut();
+      flushErr();
       const res: ExecResult = {
         exit_code: code, signal: sig, stdout: out, stderr: err, timed_out: timedOut, truncated, duration_ms: Date.now() - started,
       };

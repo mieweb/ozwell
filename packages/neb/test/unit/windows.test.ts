@@ -6,6 +6,7 @@ import { sessionInfo } from '../../src/device/session-info.js';
 import type { DesktopSessionStatus } from '../../src/session.js';
 import { ApiError } from '../../src/errors.js';
 import { WindowsDesktop, windowsWindowId } from '../../src/windows/desktop.js';
+import { createWindowsSessionProbe, type WindowsSessionProbe } from '../../src/windows/session.js';
 import { WindowsA11y, windowsRole } from '../../src/windows/a11y.js';
 import { WindowsConnectionError, type WindowsClient, type WindowInfo, type WindowStateOutput } from '../../src/windows/driver.js';
 
@@ -16,7 +17,7 @@ afterEach(async () => {
   await Promise.all(desktops.splice(0).map(desktop => desktop.stop()));
 });
 
-async function fixture(initial: DesktopSessionStatus['state'] = 'available') {
+async function fixture(initial: DesktopSessionStatus['state'] = 'available', sessionProbe?: WindowsSessionProbe) {
   const image = await sharp({ create: { width: 200, height: 100, channels: 3, background: '#cccccc' } }).png().toBuffer();
   // This HWND exceeds Number.MAX_SAFE_INTEGER. No SDK input may round it.
   const window: WindowInfo = { windowId: 9007199254740993n, pid: 100, appName: 'Fixture', title: 'Test document', bounds: { x: 10, y: 5, width: 40, height: 20 }, isOnScreen: true };
@@ -38,13 +39,42 @@ async function fixture(initial: DesktopSessionStatus['state'] = 'available') {
   } satisfies WindowsClient;
   const session: DesktopSessionStatus = { state: initial, session_id: 'windows:3', session_generation: 'SID:3:logon1', user: { id: 'S-1-5-21-1001', name: 'Fixture' } };
   const probe = vi.fn(async () => ({ ...session }));
-  const desktop = new WindowsDesktop(log, client, probe);
+  const desktop = new WindowsDesktop(log, client, sessionProbe ?? probe);
   desktops.push(desktop);
   await desktop.start();
   return { desktop, client, probe, session, window, state };
 }
 
 describe('Windows native desktop', () => {
+  it.each(['dispatch', 'readback'] as const)('does not use an older heartbeat to authorize %s after a lock', async boundary => {
+    const evidence = { sessionId: 3, sid: 'S-1-5-21-123-1001', name: 'fixture', logonTime: '123', connectionState: 0, flags: 1, inputDesktop: 'Default' };
+    const query = vi.fn(async () => ({ ...evidence }));
+    const probe = createWindowsSessionProbe({ platform: 'win32', query });
+    const { desktop, client } = await fixture('available', probe);
+    let reply!: () => void;
+    let heartbeat!: Promise<DesktopSessionStatus>;
+    const lockDuringHeartbeat = () => {
+      const sampled = { ...evidence };
+      query.mockImplementationOnce(() => new Promise(resolve => { reply = () => resolve(sampled); }));
+      heartbeat = desktop.sessionStatus();
+      evidence.flags = 0;
+    };
+    if (boundary === 'dispatch') lockDuringHeartbeat();
+    else client.clipboardRead.mockImplementationOnce(async () => {
+      lockDuringHeartbeat();
+      return { text: 'private' };
+    });
+    const result = boundary === 'dispatch' ? desktop.dispatch(driver => driver.click(1, 1)) : desktop.ctl().clipboard.read();
+    // Let the final guard reach the still-pending heartbeat before its reply arrives.
+    await new Promise(resolve => setImmediate(resolve));
+    reply();
+    expect((await heartbeat).state).toBe('available');
+    await expect(result).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(client.click).not.toHaveBeenCalled();
+    expect(client.clipboardRead).toHaveBeenCalledTimes(boundary === 'readback' ? 1 : 0);
+    expect(desktop.status().display.connected).toBe(false);
+  });
+
   it('discards window titles when the session locks during a native read', async () => {
     const { desktop, client, session, window } = await fixture();
     client.windows.mockImplementationOnce(async () => {
@@ -131,7 +161,7 @@ describe('Windows native desktop', () => {
     expect(Number.isSafeInteger(handle)).toBe(true);
     expect((await desktop.ctl().windows.info(handle)).id).toBe(listed[0].id);
     const capture = await desktop.screenshot({ window: listed[0].id });
-    expect(capture.entry).toMatchObject({ nativeSize: { width: 40, height: 20 }, origin: { x: 10, y: 5 }, window: { wid: handle } });
+    expect(capture.entry).toMatchObject({ nativeSize: { width: 40, height: 20 }, origin: { x: 10, y: 5 }, window: { wid: handle, id: listed[0].id } });
     window.bounds.x++;
     await expect(desktop.pointerAction({ action: 'click', x: 1, y: 1, screenshot_id: capture.entry.id })).rejects.toMatchObject({ reason: 'stale_geometry' });
     expect(windowsWindowId(listed[0].id)).toBe(window.windowId);
@@ -344,6 +374,50 @@ describe('Windows native desktop', () => {
 });
 
 describe('Windows UI Automation snapshots', () => {
+  it.each(['successful', 'uncertain'])('keeps %s presses consumed when the driver reuses its snapshot ID', async outcome => {
+    const { desktop, client, window } = await fixture();
+    const a11y = new WindowsA11y('auto', log, desktop);
+    const first = await a11y.tree();
+    const pressFirst = () => a11y.act(first.snapshot_id, first.nodes[1].element_id, 'press');
+    if (outcome === 'uncertain') {
+      // A missing acknowledgement need not disconnect the driver or change the login.
+      client.pressElement.mockRejectedValueOnce(new ApiError('internal', 'missing action acknowledgement'));
+      await expect(pressFirst()).rejects.toThrow('missing action acknowledgement');
+    } else await expect(pressFirst()).resolves.toMatchObject({ ok: true });
+
+    const next = await a11y.tree(); // The fixture returns the same native ID and token.
+    expect(next.snapshot_id).not.toBe(first.snapshot_id);
+    await expect(pressFirst()).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    expect(client.pressElement).toHaveBeenCalledTimes(1);
+    await expect(a11y.act(next.snapshot_id, next.nodes[1].element_id, 'press')).resolves.toMatchObject({ ok: true });
+    expect(client.pressElement).toHaveBeenCalledTimes(2);
+    expect(client.pressElement).toHaveBeenLastCalledWith(100, window.windowId, 'native-token', 'native1');
+  });
+
+  it('rejects a superseded snapshot and allows only one concurrent press on its replacement', async () => {
+    const { desktop, client } = await fixture();
+    const a11y = new WindowsA11y('auto', log, desktop);
+    const old = await a11y.tree();
+    const current = await a11y.tree();
+    await expect(a11y.act(old.snapshot_id, old.nodes[1].element_id, 'press')).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    const press = () => a11y.act(current.snapshot_id, current.nodes[1].element_id, 'press');
+    const results = await Promise.allSettled([press(), press()]);
+    expect(results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: 'fulfilled', value: { ok: true, action: 'press' } }),
+      expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ reason: 'stale_snapshot' }) }),
+    ]));
+    expect(client.pressElement).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a handle invalidated while the native window lookup is pending', async () => {
+    const { desktop, client, window } = await fixture();
+    const a11y = new WindowsA11y('auto', log, desktop);
+    const tree = await a11y.tree();
+    client.windows.mockImplementationOnce(async () => { await a11y.close(); return [window]; });
+    await expect(a11y.act(tree.snapshot_id, tree.nodes[1].element_id, 'press')).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    expect(client.pressElement).not.toHaveBeenCalled();
+  });
+
   it.each(['window lookup', 'final probe'])('rejects an old token if the session changes during the %s', async step => {
     const { desktop, client, session, probe, window } = await fixture();
     const a11y = new WindowsA11y('auto', log, desktop);
@@ -355,6 +429,19 @@ describe('Windows UI Automation snapshots', () => {
     });
     await expect(a11y.act(tree.snapshot_id, tree.nodes[1].element_id, 'press')).rejects.toMatchObject({ reason: 'stale_snapshot' });
     expect(client.pressElement).not.toHaveBeenCalled();
+  });
+
+  it('stops UIA enumeration on helper disconnect but skips a single closed window', async () => {
+    const { desktop, client, window } = await fixture();
+    const a11y = new WindowsA11y('auto', log, desktop);
+    client.windowState.mockRejectedValueOnce(new ApiError('target_unavailable', 'window closed', { feature: 'a11y' }));
+    await expect(a11y.tree()).resolves.toMatchObject({ truncated: true, nodes: [] });
+    client.windows.mockResolvedValueOnce([window, { ...window, windowId: 2n }]);
+    const disconnected = new WindowsConnectionError('driver disconnected', 'a11y');
+    client.windowState.mockRejectedValueOnce(disconnected);
+    await expect(a11y.tree()).rejects.toBe(disconnected);
+    expect(client.windowState).toHaveBeenCalledTimes(2);
+    expect(client.start).toHaveBeenCalledTimes(1);
   });
 
   it('normalizes UIA roles and uses exact token, HWND, PID and native snapshot', async () => {

@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import type { ActionResult, CuaDriverLike, GetWindowStateInput, ToolResult, WindowInfo, WindowStateOutput } from '@trycua/cua-driver';
+import { markDesktopDispatch } from '../device/dispatch.js';
 import { ApiError, unsupported } from '../errors.js';
 
 export type { WindowInfo, WindowStateOutput } from '@trycua/cua-driver';
@@ -169,8 +170,14 @@ export class SdkWindowsClient implements WindowsClient {
   }
   async click(x: number, y: number, button: Button = 'left', count = 1) {
     await this.invoke('input', async (driver, sdk) => {
-      const result = await driver.click({ target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }), position: new sdk.ClickPosition.Coordinates({ x, y }), deliveryMode: sdk.InputDeliveryMode.Foreground,
-        button: { left: sdk.ClickButton.Left, right: sdk.ClickButton.Right, middle: sdk.ClickButton.Middle }[button], count });
+      const input = {
+        target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }),
+        position: new sdk.ClickPosition.Coordinates({ x, y }),
+        deliveryMode: sdk.InputDeliveryMode.Foreground,
+        button: { left: sdk.ClickButton.Left, right: sdk.ClickButton.Right, middle: sdk.ClickButton.Middle }[button], count,
+      };
+      markDesktopDispatch();
+      const result = await driver.click(input);
       if (result.error) throw windowsDriverError({ errorCode: result.error.code, message: result.summary ?? result.error.hint ?? 'Click refused' }, 'input');
     });
   }
@@ -182,11 +189,33 @@ export class SdkWindowsClient implements WindowsClient {
     }
   }
   private async desktopTool(name: 'move_cursor' | 'scroll', args: Record<string, unknown>) {
-    await this.invoke('input', async driver => { checked(await driver.callTool(name, JSON.stringify({ ...args, scope: 'desktop', delivery_mode: 'foreground' })), 'input'); });
+    await this.invoke('input', async driver => {
+      const input = JSON.stringify({ ...args, scope: 'desktop', delivery_mode: 'foreground' });
+      markDesktopDispatch();
+      checked(await driver.callTool(name, input), 'input');
+    });
   }
-  async type(text: string) { await this.invoke('input', async (driver, sdk) => { checked(await driver.typeText({ text, target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }) }), 'input'); }); }
-  async press(key: string, modifiers?: string[]) { await this.invoke('input', async (driver, sdk) => { checked(await driver.pressKey({ key, modifiers, target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }) }), 'input'); }); }
-  async hotkey(keys: string[]) { await this.invoke('input', async (driver, sdk) => { checked(await driver.hotkey({ keys, target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }) }), 'input'); }); }
+  async type(text: string) {
+    await this.invoke('input', async (driver, sdk) => {
+      const target = new sdk.ActionTarget.Desktop({ displayId: 'primary' });
+      markDesktopDispatch();
+      checked(await driver.typeText({ text, target }), 'input');
+    });
+  }
+  async press(key: string, modifiers?: string[]) {
+    await this.invoke('input', async (driver, sdk) => {
+      const target = new sdk.ActionTarget.Desktop({ displayId: 'primary' });
+      markDesktopDispatch();
+      checked(await driver.pressKey({ key, modifiers, target }), 'input');
+    });
+  }
+  async hotkey(keys: string[]) {
+    await this.invoke('input', async (driver, sdk) => {
+      const target = new sdk.ActionTarget.Desktop({ displayId: 'primary' });
+      markDesktopDispatch();
+      checked(await driver.hotkey({ keys, target }), 'input');
+    });
+  }
   clipboardRead(): Promise<{ text?: string }> {
     return this.invoke('clipboard', async driver => {
       const data = structured(await driver.clipboardRead({ includeText: true }), 'clipboard');
@@ -194,7 +223,12 @@ export class SdkWindowsClient implements WindowsClient {
       return { ...(typeof data.text === 'string' ? { text: data.text } : {}) };
     });
   }
-  async clipboardWrite(text: string) { await this.invoke('clipboard', async driver => { checked(await driver.clipboardWrite({ text }), 'clipboard'); }); }
+  async clipboardWrite(text: string) {
+    await this.invoke('clipboard', async driver => {
+      markDesktopDispatch();
+      checked(await driver.clipboardWrite({ text }), 'clipboard');
+    });
+  }
   windowState(pid: number, windowId: bigint, options: WindowOptions = {}): Promise<WindowStateOutput> {
     return this.invoke('a11y', async driver => {
       const result = await driver.getWindowState({ pid, windowId, ...options, includeAccessibilityTree: true, includeScreenshot: false, maxImageDimension: 0, treeFormat: 'elements' });
@@ -204,9 +238,18 @@ export class SdkWindowsClient implements WindowsClient {
     });
   }
   pressElement(pid: number, windowId: bigint, token: string, snapshotId: string): Promise<ActionResult> {
-    if (this.snapshots.get(`${pid}:${windowId}`) !== snapshotId) return Promise.reject(new ApiError('stale_snapshot', 'Refresh the accessibility snapshot for this exact window before acting', { feature: 'a11y' }));
+    const key = `${pid}:${windowId}`;
+    if (!snapshotId || this.snapshots.get(key) !== snapshotId) return Promise.reject(new ApiError('stale_snapshot', 'Refresh the accessibility snapshot for this exact window before acting', { feature: 'a11y' }));
+    this.snapshots.delete(key);
     return this.invoke('a11y', async (driver, sdk) => {
-      const result = await driver.click({ target: new sdk.ActionTarget.Window({ pid, windowId }), position: new sdk.ClickPosition.Element({ elementToken: token }), deliveryMode: sdk.InputDeliveryMode.Background, button: sdk.ClickButton.Left, count: 1 });
+      const input = {
+        target: new sdk.ActionTarget.Window({ pid, windowId }),
+        position: new sdk.ClickPosition.Element({ elementToken: token }),
+        deliveryMode: sdk.InputDeliveryMode.Background,
+        button: sdk.ClickButton.Left, count: 1,
+      };
+      markDesktopDispatch();
+      const result = await driver.click(input);
       if (result.error) throw windowsDriverError({ errorCode: result.error.code, message: result.summary ?? result.error.hint ?? 'UIA press refused' }, 'a11y');
       return result;
     });

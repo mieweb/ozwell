@@ -16,7 +16,8 @@ export type WindowController = Pick<WindowManager, 'list' | 'resolve' | 'info' |
 };
 export type ClipboardController = Pick<Clipboard, 'read' | 'write'>;
 export interface AccessibilityBackend extends Pick<A11y, 'tree' | 'find' | 'act' | 'close'> {
-  capability(): Promise<Feature>;
+  /** Reuse the native readiness snapshot when reporting all capabilities together. */
+  capability(status?: DesktopStatus): Promise<Feature>;
 }
 
 /** Platform boundary used by HTTP and MCP. X11-specific VNC stays behind its own guard. */

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { unsupported } from './errors.js';
+import { markDesktopDispatch } from './device/dispatch.js';
 
 export type ColorScheme = 'light' | 'dark';
 export interface ThemeState { scheme: ColorScheme; set: boolean }
@@ -51,13 +52,15 @@ const onDisplay = (display: string) => ({ env: { ...process.env, DISPLAY: displa
 
 // xfconf only stores the theme; xfsettingsd publishes it to GTK apps. The XFCE session starts it,
 // but not on a spawned Xvfb; and #26's xsettingsd keeps the XSETTINGS selection from it until replaced.
-export async function ensureSettingsDaemon(display: string) {
+export async function ensureSettingsDaemon(display: string, checkSession?: () => Promise<void>) {
   const running = await daemonsOn(display);
   if (running.includes('xfsettingsd') && !running.includes('xsettingsd')) return;
+  if (checkSession) await checkSession();
   // Ignored stdio: the forked daemon would otherwise hold our pipes open forever.
   const child = spawn('xfsettingsd', ['--replace', '--daemon', '--disable-wm-check', '--sm-client-disable'], { ...onDisplay(display), stdio: 'ignore' });
   const exit = once(child, 'exit').then(([code]) => code as number | null, () => null);
   await once(child, 'spawn').catch(missing('xfsettingsd'));
+  markDesktopDispatch();
   // The parent returns once the daemon has forked.
   const code = await Promise.race([exit, sleep(5000, 'timeout' as const)]);
   if (code !== 0) throw new Error(`xfsettingsd did not start (${code === 'timeout' ? 'no fork within 5 s' : `exit code ${code}`})`);
@@ -66,9 +69,11 @@ export async function ensureSettingsDaemon(display: string) {
 // --create makes the property when no channel default provides it (e.g. --spawn-xvfb hosts).
 // allSettled: a failed write must not release the queue while the other is still running.
 async function apply(scheme: ColorScheme, display: string) {
-  const results = await Promise.allSettled(SETTINGS.map(([channel, property, type, value]) =>
-    run('xfconf-query', ['-c', channel, '-p', property, '-n', '-t', type, '-s', value[scheme]], onDisplay(display))
-      .catch(missing('xfconf-query'))));
+  const results = await Promise.allSettled(SETTINGS.map(([channel, property, type, value]) => {
+    const job = run('xfconf-query', ['-c', channel, '-p', property, '-n', '-t', type, '-s', value[scheme]], onDisplay(display));
+    job.child.once('spawn', markDesktopDispatch);
+    return job.catch(missing('xfconf-query'));
+  }));
   const failed = results.find((r) => r.status === 'rejected');
   if (failed) throw failed.reason;
 }
@@ -76,11 +81,13 @@ async function apply(scheme: ColorScheme, display: string) {
 let queue: Promise<unknown> = Promise.resolve();
 
 /** Switch the GTK and window-manager themes live. With onlyIfUnset, an earlier choice wins. */
-export function setTheme(scheme: ColorScheme, display: string, onlyIfUnset = false): Promise<ThemeState> {
+export function setTheme(scheme: ColorScheme, display: string, onlyIfUnset = false, checkSession?: () => Promise<void>): Promise<ThemeState> {
   const next = queue.then(async (): Promise<ThemeState> => {
     const current = await getTheme();
     if (onlyIfUnset && current.set) return current;
-    await ensureSettingsDaemon(display);
+    await ensureSettingsDaemon(display, checkSession);
+    // The queue, daemon discovery and startup may all outlast an unlocked login.
+    if (checkSession) await checkSession();
     await apply(scheme, display);
     await mkdir(dirname(MARKER), { recursive: true });
     await writeFile(MARKER, `${scheme}\n`);

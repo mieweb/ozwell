@@ -11,9 +11,9 @@
 //                        (passed to them as OZWELL_COMPUTER_FRAME_ANCESTORS)
 //   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT / OTEL_EXPORTER_OTLP_LOGS_ENDPOINT  optional OTLP
 //                        export (see src/telemetry.ts, preloaded by `npm start`)
-//   ORCHESTRATOR_INTERNAL_HOST / ORCHESTRATOR_INTERNAL_PORT  internal listener for vmagent
-//                        (/metrics, /sd, /instances/:id/metrics); unset port disables it.
-//                        Unauthenticated: never public.
+//   ORCHESTRATOR_INTERNAL_HOST / ORCHESTRATOR_INTERNAL_PORT  private /metrics and /health
+//                        listener; unset port disables it. A provider also enables /sd
+//                        and /instances/:id/metrics.
 //   ORCHESTRATOR_INTERNAL_TOKEN  bearer token the internal listener requires (vmagent sends
 //                        it); required unless the internal listener is on loopback
 //   ORCHESTRATOR_SD_ADDRESS  host:port vmagent reaches the internal listener at, put in /sd
@@ -47,7 +47,7 @@ import { OperationTracker } from './operations.ts';
 import { LogPuller } from './log-puller.ts';
 import { buildDeviceServer } from './device-server.ts';
 import { defaultInstallerDirectory, installerRelease } from './installer-release.ts';
-import { browserOidcConfig, deviceDatabasePath } from './device-config.ts';
+import { browserOidcConfig, deviceDatabasePath, nebNpmPairingAvailable } from './device-config.ts';
 
 const env = process.env;
 const die = (m: string) => { process.stderr.write(`ozwell-orchestrator: ${m}\n`); process.exit(2); };
@@ -99,7 +99,7 @@ const legacy = provider ? { provider, catalog, client: new InstanceClient(), ver
 const app = deviceMode
   ? (await buildDeviceServer({ token: psk!, databasePath: deviceDatabasePath(env), version, publicUrl: env.ORCHESTRATOR_PUBLIC_URL,
       browserOidc, browserSessionCookie: env.ORCHESTRATOR_BROWSER_SESSION_COOKIE,
-      nebNpmPairingAvailable: env.ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE !== 'false',
+      nebNpmPairingAvailable: nebNpmPairingAvailable(env),
       nebInstallerDir: env.ORCHESTRATOR_NEB_INSTALLER_DIR || defaultInstallerDirectory(await installerRelease()),
       nebPackagePath: statSync(bundledNeb, { throwIfNoEntry: false })?.isFile() ? bundledNeb : undefined, logger, legacy })).app
   : await buildServer({ ...legacy!, psk: psk as string | null });
@@ -108,7 +108,7 @@ if (authDisabled) app.log.warn('AUTHENTICATION IS DISABLED: any caller can act a
 await app.listen({ host, port: Number(env.ORCHESTRATOR_PORT || 8080) });
 const sdHost = ['0.0.0.0', '::'].includes(internalHost) ? '127.0.0.1' : internalHost;
 const sdAddress = env.ORCHESTRATOR_SD_ADDRESS || `${sdHost.includes(':') ? `[${sdHost}]` : sdHost}:${rawInternal}`;
-const internal = rawInternal && provider ? await buildInternalServer({ metrics, provider, sdAddress, token: internalToken, logger: { ...logger, level: env.LOG_LEVEL || 'warn' } }) : null;
+const internal = rawInternal ? await buildInternalServer({ metrics, provider, sdAddress, token: internalToken, logger: { ...logger, level: env.LOG_LEVEL || 'warn' } }) : null;
 await internal?.listen({ host: internalHost, port: Number(rawInternal) });
 
 const traceShipUrl = env.ORCHESTRATOR_TRACE_SHIP_URL === 'off' ? undefined

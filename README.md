@@ -45,7 +45,9 @@ npx ozwell neb configure
 npx ozwell neb --help
 ```
 
-**First start.** Run `npx ozwell neb` and enter the HTTPS address of your Orchestrator. Open the displayed address, sign in, and choose **Add device**. Paste its pairing link or copied curl command at the hidden terminal prompt. You can also paste a pairing link directly at the first prompt. On a graphical machine the CLI tries to open the dashboard for you. For unattended first-time setup, supply `--orchestrator <url> --enrollment-token-file <path>`.
+**First start.** Run `npx ozwell neb` and enter the HTTPS address of your Orchestrator. Open the displayed address, sign in, and choose **Add device**. Paste its pairing link or copied curl command at the hidden terminal prompt. You can also paste a pairing link directly at the first prompt. On a graphical machine the CLI tries to open the dashboard for you.
+
+**Unattended startup.** Save a [sharing policy](docs/neb.md) as the OS user who will run Neb, even for `--local-only`. For example, `npx ozwell neb configure --share none` enables diagnostics only. For first-time pairing, also supply `--orchestrator <url> --enrollment-token-file <path>`.
 
 **Later starts.** Run `npx ozwell neb` as the same OS user. Neb reconnects to the Orchestrator saved by the installer or a previous CLI pairing. Ctrl+C stops the running daemon and preserves the registration. Bare `npx ozwell` does the same thing. To use only the local service for this run, use `npx ozwell neb --local-only`.
 

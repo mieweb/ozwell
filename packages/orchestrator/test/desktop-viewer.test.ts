@@ -129,7 +129,9 @@ describe('browser desktop over the outbound Neb channel', () => {
     const viewer = await f.open();
     expect(f.broker.current()).toBeTruthy();
     expect((await f.post('open', {})).statusCode).toBe(409);
-    expect(() => f.broker.beginLocalControl()).toThrow();
+    const localControl = vi.fn(async () => {});
+    await expect(f.broker.withLocalControl(localControl)).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(localControl).not.toHaveBeenCalled();
     await expect(f.hub.request('alice', f.id, { action: 'acquire', caller_id: 'agent', ttl_ms: 5000 })).rejects.toMatchObject({ reason: 'permission_denied' });
     const frame = await f.post('frame', { viewer });
     expect(frame.statusCode).toBe(200);

@@ -54,6 +54,7 @@ const USAGE = `usage:
   admin create --user <id> [--email <email>] [--name <display name>] [--id <id>] [--wait] [--timeout <duration>] [--json]
   admin delete (--id <id>... | --user <id|email> | --all) [--yes] [--json]
   admin update (--id <id>... | --user <id|email> | --all) [--parallel <n>] [--timeout <duration>] [--force] [--json]
+All commands accept --operator <name> or --operator=<name> once before -- to identify the operator in the audit log.
 durations: 90s, 15m, 1h, 500ms (a bare number is seconds)`;
 
 /** "15m", "90s", "500ms", "1h", or bare seconds. */
@@ -363,7 +364,10 @@ async function update(deps: AdminDeps, args: string[]): Promise<number> {
   return results.some((r) => r.outcome === 'in use') ? 3 : 0;
 }
 
-const COMMANDS: Record<string, (deps: AdminDeps, args: string[]) => Promise<number>> = { list, create, delete: remove, update };
+const COMMANDS = new Map<string, (deps: AdminDeps, args: string[]) => Promise<number>>([
+  ['list', list], ['create', create], ['delete', remove], ['update', update],
+]);
+const unknownCommand = (name: string) => `unknown command ${name}\n${USAGE}`;
 
 /** Run one admin command; returns the exit code. */
 export async function runAdmin(argv: string[], deps: AdminDeps): Promise<number> {
@@ -372,8 +376,8 @@ export async function runAdmin(argv: string[], deps: AdminDeps): Promise<number>
     (command ? deps.out : deps.err)(USAGE);
     return command ? 0 : 2;
   }
-  const fn = COMMANDS[command];
-  if (!fn) { deps.err(`unknown command ${command}\n${USAGE}`); return 2; }
+  const fn = COMMANDS.get(command);
+  if (!fn) { deps.err(unknownCommand(command)); return 2; }
   return tracer.startActiveSpan(`admin ${command}`, { attributes: { 'ozwell.provider': deps.provider.scheme } }, async (span) => {
     try {
       const code = await fn(deps, args);
@@ -398,8 +402,23 @@ export async function runAdmin(argv: string[], deps: AdminDeps): Promise<number>
 
 /** The CLI: bin/admin calls this after preparing the environment and loading telemetry.ts. */
 export async function main(argv = process.argv.slice(2)) {
-  if (['help', '--help', '-h'].includes(argv[0])) {
+  const { takeOperator, resolveOperator } = await import('./admin-env.ts');
+  let parsed: ReturnType<typeof takeOperator>;
+  try {
+    parsed = takeOperator(argv);
+  } catch (error) {
+    process.stderr.write(`admin: ${(error as Error).message}\n${USAGE}\n`);
+    process.exitCode = 2;
+    return;
+  }
+  const { argv: args, operator: flag } = parsed;
+  if (['help', '--help', '-h'].includes(args[0])) {
     console.log(USAGE);
+    return;
+  }
+  if (args[0] && !COMMANDS.has(args[0])) {
+    console.error(unknownCommand(args[0]));
+    process.exitCode = 2;
     return;
   }
   const { createInterface } = await import('node:readline/promises');
@@ -407,9 +426,7 @@ export async function main(argv = process.argv.slice(2)) {
   const { providerFromUri } = await import('./providers/index.ts');
   const { instrumentProvider } = await import('./instrument-provider.ts');
   const { shutdownTelemetry } = await import('./telemetry.ts');
-  const { takeOperator, resolveOperator } = await import('./admin-env.ts');
   const env = process.env;
-  const { argv: args, operator: flag } = takeOperator(argv);
   const exit = async (code: number) => { await shutdownTelemetry(); process.exit(code); };
   if (!env.PROVIDER_URI) {
     process.stderr.write('admin: PROVIDER_URI is required (it uses the orchestrator\'s configuration; see orchestrator/README.md)\n');

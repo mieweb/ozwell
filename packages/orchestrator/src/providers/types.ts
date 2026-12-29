@@ -43,7 +43,7 @@ export interface CreateOptions {
 }
 
 /** Ids both providers accept: a DNS label. */
-export const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 export const validId = (id: string) => ID_PATTERN.test(id);
 
 /** The id a create should use: the requested one (validated) or a generated one. */
@@ -86,7 +86,9 @@ export function generateId(prefix = 'ozc'): string {
   const bytes = crypto.getRandomValues(new Uint8Array(10));
   let out = '';
   for (const b of bytes) out += alphabet[b & 31];
-  return `${prefix}-${out}`;
+  const id = `${prefix}-${out}`;
+  if (!validId(id)) throw new Error('Invalid prefix for a generated DNS label');
+  return id;
 }
 
 /** The user as observability records it (metrics, logs, traces): the email, else the id. */

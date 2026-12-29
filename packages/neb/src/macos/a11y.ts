@@ -1,5 +1,5 @@
 import type { Logger } from 'pino';
-import type { AccessibilityBackend } from '../backend.js';
+import type { AccessibilityBackend, DesktopStatus } from '../backend.js';
 import type { A11yNode, TreeOptions, FindOptions } from '../a11y/atspi.js';
 import { ApiError, unsupported } from '../errors.js';
 import { MacDesktop, macWindowId } from './desktop.js';
@@ -28,10 +28,11 @@ export class MacA11y implements AccessibilityBackend {
 
   constructor(private readonly mode: 'auto' | 'on' | 'off', private readonly log: Logger, private readonly desktop: MacDesktop) {}
 
-  async capability() {
+  async capability(status?: DesktopStatus) {
     if (this.mode === 'off') return { available: false, limitation: 'disabled by OZWELL_COMPUTER_A11Y=off' };
     try {
-      const available = await this.desktop.accessibilityAvailable();
+      // Foreground input and AX share the helper's Accessibility permission.
+      const available = status?.features.input.available ?? await this.desktop.accessibilityAvailable();
       return { available, limitation: available
         ? 'Native AX tree and token-based press only; coverage depends on the app. Focus, set_value, and hidden nodes are unsupported; no foreground fallback.'
         : 'Grant Accessibility permission to Cua Driver in macOS System Settings' };

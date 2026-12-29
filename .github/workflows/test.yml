@@ -15,7 +15,11 @@ jobs:
         with:
           node-version: '26'
       - run: npm ci
-      - run: npm run build --workspace @mieweb/neb
+      - name: Pack Neb from a clean checkout
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/bundles"
+          npm pack --workspace @mieweb/neb --pack-destination "$RUNNER_TEMP/bundles"
       - run: npm test --workspaces=false
       - run: npm run typecheck --workspace @mieweb/neb
       - if: runner.os == 'Linux'
@@ -26,10 +30,10 @@ jobs:
         run: |
           ./test/run-native.sh
           node --test test/verify-driver.test.cjs
-      - name: Exercise native file sharing on macOS and Windows
+      - name: Exercise private token creation, file sharing and command output on macOS and Windows
         if: runner.os != 'Linux'
         working-directory: packages/neb
-        run: npm exec --offline -- vitest run test/unit/shared-files.test.ts
+        run: npm exec --offline -- vitest run test/unit/auth-token.test.ts test/unit/shared-files.test.ts test/unit/process-output.test.ts
       - run: npm ci --prefix packages/orchestrator --workspaces=false
       - run: npm --prefix packages/orchestrator run build
       - run: npm --prefix packages/orchestrator run typecheck
@@ -41,8 +45,7 @@ jobs:
       - name: Install and pair the matching package tarballs
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/bundles" "$RUNNER_TEMP/installed"
-          npm pack --workspace @mieweb/neb --pack-destination "$RUNNER_TEMP/bundles"
+          mkdir -p "$RUNNER_TEMP/installed"
           mkdir -p packages/orchestrator/downloads
           cp "$RUNNER_TEMP"/bundles/mieweb-neb-*.tgz packages/orchestrator/downloads/neb.tgz
           npm pack ./packages/orchestrator --pack-destination "$RUNNER_TEMP/bundles"
@@ -50,6 +53,16 @@ jobs:
           cd "$RUNNER_TEMP/installed"
           npm init -y
           npm install --no-audit --no-fund "$RUNNER_TEMP"/bundles/*.tgz
+          cmp "$RUNNER_TEMP"/bundles/mieweb-neb-*.tgz node_modules/@mieweb/ozwell-orchestrator/downloads/neb.tgz
+          # Resolve both the type declarations and runtime helpers from the installed package.
+          cat > provider.mts <<'TS'
+          import { createId, validId, type Provider } from '@mieweb/ozwell-orchestrator/providers';
+          const options: Parameters<Provider['create']>[0] = { owner: { id: 'test' } };
+          if (!validId(createId(options))) throw new Error('Invalid provider ID');
+          TS
+          deps="$GITHUB_WORKSPACE/packages/orchestrator/node_modules"
+          node "$deps/typescript/bin/tsc" --strict --noEmit --module nodenext --typeRoots "$deps/@types" --types node provider.mts
+          node provider.mts
           npx --offline ozwell --version
           npx --offline ozwell agent create --help
           npx --offline ozwell agent run --help
@@ -57,3 +70,12 @@ jobs:
           npx --offline neb --help >alias-help.txt
           cmp neb-help.txt alias-help.txt
           node "$GITHUB_WORKSPACE/scripts/check-packed-pairing.mjs"
+      - name: Stage the tested Orchestrator package for download
+        if: runner.os == 'Linux'
+        run: cp "$RUNNER_TEMP"/bundles/mieweb-ozwell-orchestrator-*.tgz "$RUNNER_TEMP/ozwell-orchestrator.tgz"
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: ozwell-orchestrator-npm
+          path: ${{ runner.temp }}/ozwell-orchestrator.tgz
+          if-no-files-found: error

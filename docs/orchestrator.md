@@ -97,27 +97,28 @@ sudo npm install -g @mieweb/ozwell-orchestrator
 sudo ozwell-orchestrator setup --public-url https://orchestrator.example.com
 ```
 
-**Before the first npm release**, download the `ozwell-orchestrator-npm`
-artifact from the pull request's successful CI run. Extract
-`ozwell-orchestrator.tgz` from the artifact ZIP. GitHub releases built with
-this workflow also attach `ozwell-orchestrator.tgz` directly. For a release
-that lists this asset, substitute its tag for `vX.Y.Z` in the following command.
+**Before the first npm release**, choose a trusted commit and open its successful
+**Test** run in GitHub Actions. Download the `ozwell-orchestrator-npm` artifact
+and extract `ozwell-orchestrator.tgz` from the ZIP. The Linux job checks that
+the package contains the same Neb archive used in its pairing test.
+
+To build locally, start in the root of a clean checkout. Pack Neb first so
+Orchestrator can include it at `downloads/neb.tgz`.
 
 ```bash
-sudo npx --yes --package=https://github.com/mieweb/ozwell/releases/download/orchestrator-vX.Y.Z/ozwell-orchestrator.tgz ozwell-orchestrator setup --public-url https://orchestrator.example.com
-```
-
-To build the same package locally instead, run these commands in the repository
-root on a development machine. The resulting tarball includes the version in
-its filename.
-
-```bash
-npm ci --prefix packages/orchestrator
+set -e
+npm ci
+npm ci --prefix packages/orchestrator --workspaces=false
 pack_dir="$(mktemp -d)"
+npm pack --workspace @mieweb/neb --pack-destination "$pack_dir"
+mkdir -p packages/orchestrator/downloads
+mv "$pack_dir"/mieweb-neb-*.tgz packages/orchestrator/downloads/neb.tgz
 npm pack ./packages/orchestrator --pack-destination "$pack_dir"
+mv "$pack_dir"/mieweb-ozwell-orchestrator-*.tgz "$pack_dir/ozwell-orchestrator.tgz"
+echo "$pack_dir/ozwell-orchestrator.tgz"
 ```
 
-Copy the `.tgz` to the Linux server and pass its absolute path to
+Copy `ozwell-orchestrator.tgz` to the Linux server and pass its absolute path to
 `npx`. This example assumes the file is at `/tmp/ozwell-orchestrator.tgz`.
 
 ```bash
@@ -214,8 +215,8 @@ connector state at the new origin.
 
 ### Browser sign-in with OpenID Connect
 
-In device mode, Orchestrator signs a person into the dashboard at `/` and the
-bundled Neb download at `/downloads/neb.tgz`. The identity provider authenticates
+In device mode, Orchestrator signs a person into the dashboard at `/`. The same
+session protects `/downloads/neb.tgz` when the archive is present. The identity provider authenticates
 the person and applies its access and MFA policies. Orchestrator verifies the
 result and lists devices for that owner. Management and MCP clients continue to
 use the operator credential. Neb uses its enrollment credential and device key.
@@ -361,12 +362,24 @@ The repository’s Orchestrator Docker image also stages these files at build ti
 ### Enroll and connect a device
 
 1. Sign in and click **Add device**. The dashboard creates a single-use link for your account, valid for three minutes.
-2. Download the launcher on the target device. On Windows, double-click the `.exe`. On macOS, follow the steps beside the download. For **Ozwell Control**, drag the app into **Applications**, open the installed copy and choose the mounted disk if asked. For older **Connect Neb** downloads, run the app from the disk image. See [Mac setup](neb.md#macos). Confirm your Orchestrator address and sharing choices in the app. On Linux, run the downloaded `.sh` with `sh`. The downloads include the runtime and the dependencies for that platform. Choose what to share and keep Neb running. The same page offers optional curl and npx commands for computers that already have Node.js 24+ and npm.
-3. Click **OK** to return to your devices. The device shows **Online** once it has connected. To connect another device or replace an expired link, click **Add device** again.
+2. Download the launcher on the target device. Each download includes the runtime and dependencies for its platform.
+   - **Windows** — Double-click the `.exe`.
+   - **macOS** — Drag **Ozwell Control** to **Applications**, open the installed copy and select the mounted disk if asked. For older **Connect Neb** downloads, run the app from the disk image. See [Mac setup](neb.md#macos).
+   - **Linux** — Run the downloaded `.sh` with `sh`.
+3. Confirm the Orchestrator address, choose what to share and keep Neb running.
+4. Click **OK** to return to your devices. The device shows **Online** once it has connected. To connect another device or replace an expired link, click **Add device** again.
 
 Treat the setup link and its downloads as private. Anyone with an unused link can enroll one device to its owner. The link stays valid when you download a launcher. Neb redeems it when it registers the device. Configure reverse proxies and request logging to omit the full path for `/pair/*`.
 
-By default, the dashboard uses the CLI bundled with this Orchestrator for its npx command. If your npm registry serves an `ozwell` release with positional pairing links, set `ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE=true` to show `npx ozwell neb '<pairing-url>'`.
+If you have Node.js 24+ and npm, you can use any terminal commands offered on **Add device**.
+The curl and bundled npx options require a Neb package archive. The Orchestrator
+npm package includes it. For Docker or a source checkout, make the matching
+Neb tarball readable by the service and set `ORCHESTRATOR_NEB_PACKAGE_PATH`
+to its absolute path inside the container or host.
+
+If your npm registry serves an `ozwell` release with positional pairing links, set
+`ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE=true` to show `npx ozwell neb "<pairing-url>"`.
+This npx option works even without a local Neb archive.
 
 #### Operator-issued enrollment files
 
@@ -395,10 +408,12 @@ device_admin --user alice enroll --out /tmp/ozwell-device-enrollment
 ```
 
 The credential is owner-bound, single-use and expires after five minutes by
-default. The CLI writes it to a private file. Securely transfer that file to the
-target device if it runs elsewhere; the management token stays with the
-operator. For a remote Orchestrator, add `--url https://orchestrator.example.com`
-to administrative commands.
+default. The CLI creates a private file and atomically replaces the entry at
+`--out`. It writes `--lease-file` the same way. An existing symlink is replaced
+and its target stays unchanged. Use a directory only the operator can modify.
+Securely transfer the enrollment file to the target device if it runs elsewhere.
+Keep the management token with the operator. For a remote Orchestrator, add
+`--url https://orchestrator.example.com` to administrative commands.
 
 On the target, install Neb and its backend, then review local sharing using the
 instructions in [neb.md](neb.md). Run the connector under the target OS account.
@@ -423,7 +438,7 @@ guide rather than copying the POSIX command verbatim.
 The local checklist exports desktop, shell and file APIs. Fresh defaults are all
 checked; the owner can save a subset or `none`. First startup in an interactive
 terminal opens that checklist if no policy exists, before driver or network
-startup. A fresh noninteractive pairing requires an explicit saved sharing policy. Configure it as the installing OS user before unattended deployment. Existing saved choices are preserved. Configuration
+startup. All unattended starts, including local-only sessions, require a saved sharing policy. Configure it as the OS user who will run Neb. Existing saved choices are preserved. Configuration
 changes take effect after restarting Neb. A policy that omits desktop avoids
 native desktop-driver startup and session probing entirely.
 
@@ -598,26 +613,38 @@ registrations remain in inventory. Disconnects and reconnects invalidate old
 lease generations. They do not automatically replay mutations.
 
 Neb keeps up to 2,048 receipts and 64 MiB of serialized results per connection.
+The browser viewer uses a separate sequence number for each operation within
+its lease. Frames, input and viewer renewals do not consume this receipt cache.
 When the count limit is reached or less than one full frame of space remains,
 Neb stops admitting new requests, finishes pending calls and reconnects. Acquire
-a fresh lease after reconnecting. A routed request larger than 16 MiB is
-rejected before dispatch, leaving the connection available for other calls.
+a fresh lease after reconnecting. The Orchestrator rejects a request larger
+than 16 MiB before dispatch. If the request and the device's queued outbound
+data together exceed 16 MiB, it returns `rate_limited` without sending the
+request. Wait for the device to catch up before retrying that request.
 
 A dispatched call that loses its result may have completed. Treat
 `completion_unknown` as an operator reconciliation task, never a reason to repeat
-a mutation. The local broker persists fencing and unfinished desktop work; status
-can report `coordination.completion_unknown` even with no current lease. After a
-restart, new desktop work remains blocked until uncertain occupancy is resolved.
+a mutation. The broker records unfinished local HTTP and MCP desktop operations
+as well as remote desktop operations, including viewer input. A restart with
+unfinished work in this record blocks further desktop access until reconciliation,
+even without a lease. The device can report `coordination.completion_unknown`
+in this state. Viewer screenshots reserve the desktop while in flight but
+leave no recovery entry.
+If a local action reaches the desktop but fails before it can confirm the
+result, the broker also blocks further desktop work. A failed read or a
+request rejected before dispatch leaves the desktop available.
 
 After stopping the daemon and verifying that the actual work has ended and the
 desktop is idle, run this locally from the repository root:
 
 ```bash
-node dist/device/reconcile.js \
+node packages/neb/dist/device/reconcile.js \
   --state-file "$HOME/.config/nebuchadnezzar/device.json" --confirm-idle
 ```
 
-This takes the same connector identity lock, advances fencing and clears the
+Use the daemon's configured state path even in local-only mode, where the
+identity file may be absent. The command requires its adjacent `.lease.json`
+ledger. It takes the same connector identity lock, advances fencing and clears the
 uncertain ledger. It cannot stop or undo work. Do not discard the identity or
 ledger to bypass uncertainty; remove a stale `.lock` only after verifying that
 its owner is no longer running. Windows power-loss durability remains a native
@@ -752,8 +779,8 @@ the environment take precedence.
 | `ORCHESTRATOR_MAX_INSTANCES` | unlimited | computers each user may have |
 | `COMPUTER_FRAME_ANCESTORS` | none | origins (e.g. `https://app.example.com`) allowed to embed the viewer in an iframe; passed to computers when they are created as `OZWELL_COMPUTER_FRAME_ANCESTORS`, so existing computers keep their value |
 | `LOG_LEVEL` | `info` | |
-| `ORCHESTRATOR_INTERNAL_HOST` / `ORCHESTRATOR_INTERNAL_PORT` | `127.0.0.1` / off | internal listener for vmagent: `/metrics`, `/sd`, `/instances/:id/metrics`. Never public |
-| `ORCHESTRATOR_INTERNAL_TOKEN` | none | bearer token the internal listener requires; required unless it's on loopback |
+| `ORCHESTRATOR_INTERNAL_HOST` / `ORCHESTRATOR_INTERNAL_PORT` | `127.0.0.1` / off | private listener for `/metrics` and `/health`, including in device-only mode. A provider also enables `/sd` and `/instances/:id/metrics` |
+| `ORCHESTRATOR_INTERNAL_TOKEN` | none | bearer token for all internal routes except `/health`. Required off loopback |
 | `ORCHESTRATOR_SD_ADDRESS` | the internal host:port | address vmagent uses to reach the internal listener |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `_LOGS_ENDPOINT` | off | OTLP (HTTP, protobuf) export of traces and the orchestrator's logs |
 | `ORCHESTRATOR_LOG_SHIP_URL` | off | VictoriaLogs `…/insert/journald/upload`: pull every computer's journal there |

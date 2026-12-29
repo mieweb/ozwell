@@ -137,6 +137,13 @@ function harness(provider: Provider, over: Partial<AdminDeps> = {}) {
 // ---- tests
 
 describe('admin CLI: arguments and exit codes', () => {
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])('rejects inherited name %s as an unknown command', async command => {
+    const h = harness(memoryProvider().p);
+    expect(await h.run(command)).toBe(2);
+    expect(h.err[0]).toContain(`unknown command ${command}`);
+    expect(h.audit).toEqual([]);
+  });
+
   it('usage errors exit 2', async () => {
     const h = harness(memoryProvider().p);
     expect(await h.run()).toBe(2);
@@ -144,6 +151,7 @@ describe('admin CLI: arguments and exit codes', () => {
     expect(await h.run('list', '--bogus')).toBe(2);
     expect(await h.run('create')).toBe(2); // --user required
     expect(await h.run('create', '--user', 'u', '--id', 'Bad_Id')).toBe(2);
+    expect(await h.run('create', '--user', 'u', '--id', 'vm-')).toBe(2);
     expect(await h.run('delete')).toBe(2); // no selection
     expect(await h.run('delete', '--all', '--user', 'x')).toBe(2); // two selections
     expect(await h.run('update', '--all', '--parallel', '0')).toBe(2);

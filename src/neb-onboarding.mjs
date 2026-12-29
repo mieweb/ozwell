@@ -71,7 +71,7 @@ export async function requestNebPairing({ origin: knownOrigin, enrollmentFile } 
   let origin = knownOrigin ? serverOrigin(knownOrigin) : undefined;
   if (origin && enrollmentFile) return { origin, enrollmentFile, cleanup() {} };
   if (!input.isTTY || !output.isTTY) {
-    throw new Error('Neb needs an Orchestrator to connect to. Run npx ozwell neb in a terminal to pair, supply --orchestrator <url> and --enrollment-token-file <path> for unattended setup, or use --local-only.');
+    throw new Error('Run npx ozwell neb in a terminal to pair. For unattended startup, save a policy with npx ozwell neb configure --share <selection>, then supply --orchestrator <url> and --enrollment-token-file <path> or use --local-only.');
   }
   const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
   const terminal = createInterface({ input, output: silent, terminal: true, historySize: 0 });

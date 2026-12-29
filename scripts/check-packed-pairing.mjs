@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -58,7 +58,39 @@ async function stop({ child, finished }) {
   await finished;
 }
 
+async function checkParserDiagnostics(runtime) {
+  const commands = [
+    [runtime],
+    [resolve('node_modules/ozwell/bin/ozwell.mjs'), 'neb'],
+    [resolve('node_modules/ozwell/bin/neb.mjs')],
+  ];
+  const token = join(root, 'empty-token');
+  await writeFile(token, ''); // keep even a regressed binary from starting a desktop
+  const env = { ...cleanEnv, NEB_SHARING_FILE: join(root, 'missing-policy'), NEB_TOKEN_FILE: token };
+  let diagnostic;
+  for (const command of commands) {
+    const result = spawnSync(process.execPath, [...command, '--unknown'], { env: cleanEnv, encoding: 'utf8', timeout: 15000 });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /unknown flag: --unknown[\s\S]*Usage: neb/);
+    diagnostic ??= result.stderr;
+    assert.equal(result.stderr, diagnostic);
+    const local = command[0] === runtime ? command : [...command, '--local-only'];
+    const fresh = spawnSync(process.execPath, local, { env, encoding: 'utf8', timeout: 15000 });
+    if (fresh.error) throw fresh.error;
+    assert.equal(fresh.status, 1, fresh.stderr);
+    assert.match(fresh.stderr, /choose what to share.*configure/);
+  }
+  await assert.rejects(access(env.NEB_SHARING_FILE), { code: 'ENOENT' });
+}
+
 try {
+  const nebDir = join(install, 'node_modules/@mieweb/neb');
+  const manifest = JSON.parse(await readFile(join(nebDir, 'package.json'), 'utf8'));
+  for (const file of [...Object.values(manifest.bin), ...Object.values(manifest.exports), 'dist/web/static/native.js', 'dist/web/static/native.css']) {
+    if (!file.includes('*')) await access(join(nebDir, file));
+  }
+  await checkParserDiagnostics(join(nebDir, manifest.exports['./cli']));
   const orchPort = Number(process.env.PACKED_TEST_PORT) || await port();
   const provider = process.env.PACKED_X11_PROVIDER_URI;
   if (provider) assert(provider.startsWith('docker:///') && new URL(provider).searchParams.has('image'), 'Use a local Docker test image for VM acceptance');

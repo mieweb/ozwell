@@ -137,6 +137,7 @@ describe('device viewer relay', () => {
     await broker.disconnect();
     expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ pending: [], uncertain: false });
     await expect(acquire(broker, 'b')).rejects.toThrow('already reserved');
+    await expect(broker.withLocalControl(unexpected)).rejects.toMatchObject({ reason: 'permission_denied' });
     finish({});
     await expect(frame).rejects.toMatchObject({ reason: 'permission_denied' });
     expect((await acquire(broker, 'c')).owner).toBe('c');
@@ -159,6 +160,8 @@ describe('device viewer relay', () => {
     const restarted = new DeviceBroker(path, async () => {}, () => true);
     await restarted.start();
     expect(restarted.coordination().completion_unknown).toBe(true);
+    await expect(acquire(restarted, 'other')).rejects.toThrow('reconciliation');
+    await expect(restarted.withLocalControl(unexpected)).rejects.toThrow('reconciliation');
   });
 
   it('advertises the live Neb input policy and enforces it before executing viewer calls', async () => {

@@ -18,14 +18,15 @@ export function parseShares(value: string): Asset[] {
   return ASSETS.filter(asset => assets.includes(asset));
 }
 
-export async function loadSharing(path = defaultSharingFile()): Promise<SharingPolicy> {
+/** Absence is distinct from both an explicit opt-out and a saved grant. */
+export async function loadSharing(path = defaultSharingFile()): Promise<SharingPolicy | undefined> {
   try {
     const policy = Sharing.parse(JSON.parse(await readFile(path, 'utf8')));
     if (new Set(policy.assets).size !== policy.assets.length) throw new Error('Sharing policy contains duplicate assets');
     if (policy.fs_root && !isAbsolute(policy.fs_root)) throw new Error('Sharing fs_root must be an absolute path');
     return policy;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, assets: [...ASSETS], fs_root: homedir() };
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
 }
@@ -40,8 +41,8 @@ export async function configureSharing(argv: string[], env: NodeJS.ProcessEnv = 
   }
   const path = resolve(options['--sharing-file'] || env.NEB_SHARING_FILE || defaultSharingFile());
   const previous = await loadSharing(path);
-  const fileRoot = resolve(options['--fs-root'] || previous.fs_root || homedir());
-  const assets = options['--share'] === undefined ? await chooseAssets(previous.assets, fileRoot) : parseShares(options['--share']);
+  const fileRoot = resolve(options['--fs-root'] || previous?.fs_root || homedir());
+  const assets = options['--share'] === undefined ? await chooseAssets(previous?.assets ?? [...ASSETS], fileRoot) : parseShares(options['--share']);
   if (options['--share'] !== undefined && options['--fs-root'] && !assets.includes('files')) throw new Error('--fs-root requires sharing the files asset');
   const policy: SharingPolicy = { version: 1, assets, fs_root: fileRoot };
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });

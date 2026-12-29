@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { mkdir, readFile } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
+import { FsSafeError, root } from '@openclaw/fs-safe';
 
 const digest = (s: string) => createHash('sha256').update(s, 'utf8').digest();
 
@@ -19,21 +20,32 @@ export interface ResolvedToken {
   source: 'config' | 'file' | 'generated';
 }
 
-/**
- * Resolve the PSK: explicit config wins; otherwise read the token file; otherwise
- * generate one and persist it (mode 0600) so it survives restarts.
- */
+async function readTokenFile(path: string): Promise<ResolvedToken> {
+  // Existing credentials may be read-only projected secrets, including symlinks.
+  const token = (await readFile(path, 'utf8')).trim();
+  if (!token) throw new Error(`Token file ${path} is empty. Supply a token or remove the empty file and retry to generate one.`);
+  return { token, source: 'file' };
+}
+
+/** Use explicit configuration first, generating a persistent PSK only for an absent file. */
 export async function resolveToken(explicit: string | undefined, tokenFile: string): Promise<ResolvedToken> {
   if (explicit) return { token: explicit, source: 'config' };
   try {
-    const existing = (await readFile(tokenFile, 'utf8')).trim();
-    if (existing) return { token: existing, source: 'file' };
+    return await readTokenFile(tokenFile);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
-  const token = generateToken();
   await mkdir(dirname(tokenFile), { recursive: true, mode: 0o700 });
-  await writeFile(tokenFile, token + '\n', { mode: 0o600 });
+  const dir = await root(dirname(tokenFile), { mutationSymlinks: 'reject' });
+  const token = generateToken();
+  try {
+    // Stage privately (0600 or a protected Windows ACL) before publishing
+    // the complete credential without replacing any existing entry.
+    await dir.create('./' + basename(tokenFile), token + '\n', { private: true, atomic: true, mkdir: false });
+  } catch (err) {
+    if (!(err instanceof FsSafeError) || err.code !== 'already-exists') throw err;
+    return readTokenFile(tokenFile);
+  }
   return { token, source: 'generated' };
 }
 

@@ -8,7 +8,7 @@ import { ScreenshotRegistry, checkScreenshotWindow, fitSize, resolvePoint, scree
 import { CONTENT_TYPES } from '../image.js';
 import { ApiError, unsupported } from '../errors.js';
 import { EventBus, Presence, type Principal } from '../presence/index.js';
-import { CuaConnectionError, createCuaClient, type CuaClient, type WindowInfo as CuaWindowInfo } from './driver.js';
+import { CuaConnectionError, createCuaClient, type CuaClient, type DispatchGuard, type WindowInfo as CuaWindowInfo } from './driver.js';
 import type { DesktopSessionStatus } from '../session.js';
 import { createMacSessionProbe, type MacSessionProbe } from './session.js';
 
@@ -36,6 +36,9 @@ export class MacDesktop implements DesktopBackend {
   private session: DesktopSessionStatus = { state: 'unknown', session_id: 'macos:unknown', session_generation: 'unknown', reason: 'macOS session has not been checked' };
   private sessionEpoch = 0;
   private connected = false;
+  private stopped = false;
+  private readyEpoch = -1;
+  private recovery?: Promise<void>;
   private lastError: string | null = 'Cua Driver has not connected';
   private permission = { accessibility: false, screenRecording: false };
   private geometry = { width: 0, height: 0, pixelWidth: 0, pixelHeight: 0 };
@@ -67,11 +70,8 @@ export class MacDesktop implements DesktopBackend {
   }
 
   async start() {
+    this.stopped = false;
     try {
-      await this.requireDesktop();
-      await this.driver.start();
-      this.connected = true;
-      this.lastError = null;
       await this.refresh();
       this.bus.publish('display.connected', { width: this.geometry.width, height: this.geometry.height });
     } catch (error) {
@@ -81,14 +81,17 @@ export class MacDesktop implements DesktopBackend {
   }
 
   async stop() {
+    // A timed-out readiness call can still be inside the driver.
+    this.stopped = true;
+    this.invalidateSession();
     await this.queue.catch(() => undefined);
     this.presence.dispose();
-    await this.driver.stop();
-    this.connected = false;
+    try { await this.driver.stop(); }
+    finally { this.connected = false; }
   }
 
   /** Share one SDK instance and one input queue with the AX adapter. */
-  async nativeCall<T>(operation: (client: CuaClient) => Promise<T>, expectedSessionEpoch?: number): Promise<T> {
+  async nativeCall<T>(operation: (client: CuaClient, guard: DispatchGuard) => Promise<T>, expectedSessionEpoch?: number): Promise<T> {
     await this.requireDesktop();
     if (expectedSessionEpoch !== undefined && expectedSessionEpoch !== this.sessionEpoch)
       throw new ApiError('stale_snapshot', 'The macOS console session changed before input dispatch; inspect current state before retrying', { feature: 'desktop' });
@@ -96,12 +99,20 @@ export class MacDesktop implements DesktopBackend {
     try {
       // Initialization can recover after the user installs/starts the signed
       // helper. Never retry the operation itself: its side effects may be unknown.
-      if (!this.connected) await this.driver.start();
-      const result = await operation(this.driver);
+      if (!this.connected) {
+        await this.driver.start();
+        await this.requireDesktop();
+        if (sessionEpoch !== this.sessionEpoch)
+          throw new ApiError('target_unavailable', 'The macOS console session changed while starting Cua Driver; no operation was sent', { feature: 'desktop' });
+      }
+      const checkPinnedSession = async () => {
+        await this.requireDesktop();
+        if (sessionEpoch !== this.sessionEpoch) throw new ApiError('target_unavailable', 'The macOS console session changed during the native call; inspect current state before retrying', { feature: 'desktop' });
+      };
+      const result = await operation(this.driver, checkPinnedSession);
       // Discard screenshots/AX/clipboard observations if the console changed
       // during the call. Never replay a call whose completion could be unknown.
-      await this.requireDesktop();
-      if (sessionEpoch !== this.sessionEpoch) throw new ApiError('target_unavailable', 'The macOS console session changed during the native call; inspect current state before retrying', { feature: 'desktop' });
+      await checkPinnedSession();
       this.connected = true;
       this.lastError = null;
       return result;
@@ -109,12 +120,13 @@ export class MacDesktop implements DesktopBackend {
       if (error instanceof CuaConnectionError) {
         this.connected = false;
         this.lastError = error.message;
-        this.permission = { accessibility: false, screenRecording: false };
+        this.invalidateSession();
         this.bus.publish('display.disconnected', { error: this.lastError });
       } else if (error instanceof ApiError && error.reason === 'permission_denied') {
         this.lastError = error.message;
-        // Revocation must be reflected in subsequent capability responses.
-        this.permission = await this.driver.permissions().catch(() => ({ accessibility: false, screenRecording: false }));
+        // Avoid another unguarded native call while handling a refusal.
+        // The next verified readiness check will reread both permissions.
+        this.permission = { accessibility: false, screenRecording: false };
       }
       throw error;
     }
@@ -123,34 +135,54 @@ export class MacDesktop implements DesktopBackend {
   /** Changes invalidate observations even when the display geometry is unchanged. */
   get desktopSessionEpoch() { return this.sessionEpoch; }
 
-  private async readSession() {
+  private invalidateSession() {
+    this.sessionEpoch++;
+    this.geometryEpoch++;
+    this.windowIdentity.clear();
+    this.permission = { accessibility: false, screenRecording: false };
+  }
+
+  private async readSession(fresh = false): Promise<DesktopSessionStatus> {
+    if (this.stopped) return { ...this.session, state: 'unavailable', reason: 'macOS desktop stopped' };
     let next: DesktopSessionStatus;
-    try { next = await this.probeSession(); }
+    try { next = await this.probeSession({ fresh }); }
     catch { next = { ...this.session, state: 'unknown', reason: 'Unable to determine the daemon user’s macOS console session' }; }
     if (next.session_id !== this.session.session_id || next.session_generation !== this.session.session_generation || next.state !== this.session.state) {
-      this.sessionEpoch++;
-      this.geometryEpoch++;
-      this.windowIdentity.clear();
+      this.invalidateSession();
     }
     this.session = next;
     return next;
   }
 
   private async requireDesktop() {
-    const session = await this.readSession();
-    if (session.state !== 'available') throw new ApiError('target_unavailable', session.reason ?? `The macOS desktop is ${session.state}`, { feature: 'desktop' });
+    const session = await this.readSession(true);
+    if (this.stopped || session.state !== 'available') throw new ApiError('target_unavailable', session.reason ?? `The macOS desktop is ${session.state}`, { feature: 'desktop' });
   }
 
   async sessionStatus(): Promise<DesktopSessionStatus> {
     const session = await this.readSession();
     if (session.state !== 'available') return { ...session };
+    // Even a previously ready helper can disconnect or lose permissions.
+    // Share the read-only refresh across polls, including after a timeout.
+    if (!this.recovery) {
+      let timer: NodeJS.Timeout;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('macOS desktop readiness check timed out')), 3000);
+      });
+      const refresh = this.refresh(this.sessionEpoch).finally(() => {
+        clearTimeout(timer);
+        this.recovery = undefined;
+      });
+      this.recovery = Promise.race([refresh, timeout]);
+    }
     try {
-      // Reconnect only before a new read-only request, never retry an action.
-      await this.refresh();
+      await this.recovery;
       return { ...this.session };
     } catch (error) {
       if (this.session.state !== 'available') return { ...this.session };
-      return { ...session, state: 'unavailable', reason: error instanceof Error ? error.message : String(error) };
+      this.readyEpoch = -1;
+      this.lastError = error instanceof Error ? error.message : String(error);
+      return { ...this.session, state: 'unavailable', reason: this.lastError };
     }
   }
 
@@ -161,13 +193,21 @@ export class MacDesktop implements DesktopBackend {
   }
 
   async accessibilityAvailable() {
-    this.permission = await this.nativeCall((client) => client.permissions());
+    if (!this.recovery && this.connected && this.readyEpoch === this.sessionEpoch) {
+      this.permission = await this.nativeCall((client) => client.permissions());
+      if (this.readyEpoch === this.sessionEpoch) return this.permission.accessibility;
+    }
+    // A capabilities request can be the first poll after unlock. Recover
+    // geometry as well as permissions before reporting the desktop ready.
+    const session = await this.sessionStatus();
+    if (session.state !== 'available') throw new ApiError('target_unavailable', session.reason ?? 'macOS desktop is unavailable', { feature: 'desktop' });
     return this.permission.accessibility;
   }
 
   private updateGeometry(width: number, height: number, pixelWidth: number, pixelHeight: number) {
     if (![width, height, pixelWidth, pixelHeight].every((n) => Number.isFinite(n) && n > 0))
       throw unsupported('screenshot', 'Cua Driver did not return valid primary-display geometry');
+    this.readyEpoch = this.sessionEpoch;
     if (this.geometry.width !== width || this.geometry.height !== height || this.geometry.pixelWidth !== pixelWidth || this.geometry.pixelHeight !== pixelHeight) {
       this.geometry = { width, height, pixelWidth, pixelHeight };
       this.geometryEpoch++;
@@ -175,9 +215,10 @@ export class MacDesktop implements DesktopBackend {
     }
   }
 
-  private async refresh() {
-    this.permission = await this.nativeCall((client) => client.permissions());
-    const screen = await this.nativeCall((client) => client.screen());
+  private async refresh(expectedSessionEpoch?: number) {
+    const permissions = await this.nativeCall((client) => client.permissions(), expectedSessionEpoch);
+    const screen = await this.nativeCall((client) => client.screen(), expectedSessionEpoch ?? this.sessionEpoch);
+    this.permission = permissions;
     this.updateGeometry(screen.width, screen.height, screen.pixelWidth, screen.pixelHeight);
   }
 
@@ -191,7 +232,7 @@ export class MacDesktop implements DesktopBackend {
 
   status(): DesktopStatus {
     const sessionReady = this.session.state === 'available';
-    const ready = sessionReady && this.connected && this.geometry.width > 0;
+    const ready = sessionReady && this.connected && this.readyEpoch === this.sessionEpoch;
     const feat = (available: boolean, limitation: string) => ({ available, ...(available ? {} : { limitation }) });
     const unavailable = !sessionReady ? this.session.reason ?? `The macOS desktop is ${this.session.state}` : this.lastError ?? 'Cua Driver is not connected';
     return {
@@ -228,12 +269,13 @@ export class MacDesktop implements DesktopBackend {
     if (options.ocr) throw unsupported('screenshot', 'OCR is not implemented in the macOS pilot');
     this.permission = await this.nativeCall((client) => client.permissions());
     this.requirePermission('screenshot');
+    const sessionEpoch = this.sessionEpoch;
     let window: ScreenshotWindow | undefined;
     if (options.window) {
       const wid = await this.windows.resolve(options.window);
       window = screenshotWindow(wid, await this.windows.info(wid));
     }
-    const capture = await this.nativeCall((client) => client.capture());
+    const capture = await this.nativeCall((client) => client.capture(), sessionEpoch);
     this.updateGeometry(capture.screenWidth, capture.screenHeight, capture.width, capture.height);
     const epoch = this.geometryEpoch;
     const root = { width: capture.screenWidth, height: capture.screenHeight };
@@ -257,6 +299,9 @@ export class MacDesktop implements DesktopBackend {
     else if (format === 'webp') image = image.webp({ quality: options.quality ?? 80 });
     else image = image.png();
     const data = await image.toBuffer();
+    await this.requireDesktop();
+    if (sessionEpoch !== this.sessionEpoch || epoch !== this.geometryEpoch)
+      throw new ApiError('stale_geometry', 'The macOS session or display changed while processing the screenshot; take a new screenshot');
     const entry = this.registry.add({
       origin: { x: region.x, y: region.y }, scale: region.w / fit.width,
       imageSize: { width: fit.width, height: fit.height }, nativeSize: { width: region.w, height: region.h },
@@ -324,7 +369,7 @@ export class MacDesktop implements DesktopBackend {
     if (request.x === undefined || request.y === undefined || !Number.isFinite(request.x) || !Number.isFinite(request.y))
       throw new ApiError('invalid_request', 'provide finite x and y coordinates');
     return resolvePoint({ ...request, x: request.x, y: request.y, window: request.window !== undefined ? macWindowId(request.window) : undefined }, {
-      root: this.geometry, geometryEpoch: this.geometryEpoch, registry: this.registry,
+      root: this.geometry, geometryEpoch: this.geometryEpoch, registry: this.registry, coordinateUnit: 'point',
       windowBounds: (wid) => this.windows.bounds(wid),
       windowInfo: (wid) => this.windows.info(wid),
     });
@@ -334,8 +379,17 @@ export class MacDesktop implements DesktopBackend {
     if (delivery === 'background') throw new ApiError('would_require_activation', 'native pointer and keyboard actions target the foreground; use an accessibility press for background interaction');
   }
 
-  private async finish(before: { x: number; y: number }, principal: Principal | null): Promise<InputResult> {
-    const cursor = await this.nativeCall((client) => client.cursor());
+  private runSessionInput(operation: (sessionEpoch: number) => Promise<InputResult>) {
+    const expected = this.session.state === 'available' ? this.sessionEpoch : undefined;
+    return this.runInput(async () => {
+      await this.refresh(expected);
+      this.requirePermission('input');
+      return operation(expected ?? this.sessionEpoch);
+    });
+  }
+
+  private async finish(before: { x: number; y: number }, principal: Principal | null, sessionEpoch: number): Promise<InputResult> {
+    const cursor = await this.nativeCall((client) => client.cursor(), sessionEpoch);
     if (principal?.kind === 'agent') {
       const key = principal.id?.startsWith('mcp:') ? principal.id : principal.id ? `principal:${principal.id}` : `principal-name:${principal.name ?? 'agent'}`;
       const participant = this.presence.join({ name: principal.name ?? principal.id ?? 'agent', kind: 'agent', key });
@@ -352,21 +406,18 @@ export class MacDesktop implements DesktopBackend {
     if (request.modifiers?.length) throw unsupported('input', 'native pointer modifiers are not implemented');
     if (request.duration_ms) throw unsupported('input', 'native pointer motion duration is not implemented');
     if (request.unit === 'pixel') throw unsupported('input', 'native pixel scrolling is not implemented; use line units');
-    return this.runInput(async () => {
-      await this.refresh();
-      this.requirePermission('input');
-      const sessionEpoch = this.sessionEpoch;
-      const before = await this.nativeCall((client) => client.cursor());
+    return this.runSessionInput(async sessionEpoch => {
+      const before = await this.nativeCall((client) => client.cursor(), sessionEpoch);
       const target = await this.point(request);
       switch (request.action) {
         case 'move':
           if (!target) throw new ApiError('invalid_request', 'move requires x and y');
-          await this.nativeCall((client) => client.move(target.x, target.y), sessionEpoch);
+          await this.nativeCall((client, guard) => client.move(target.x, target.y, guard), sessionEpoch);
           break;
         case 'click': {
           const point = target ?? before;
           if (point.x < 0 || point.y < 0 || point.x >= this.geometry.width || point.y >= this.geometry.height) throw new ApiError('invalid_request', 'cursor is outside the primary display; provide x and y');
-          await this.nativeCall((client) => client.click(point.x, point.y, button, request.count ?? 1), sessionEpoch);
+          await this.nativeCall((client, guard) => client.click(point.x, point.y, button, request.count ?? 1, guard), sessionEpoch);
           break;
         }
         case 'scroll': {
@@ -375,12 +426,12 @@ export class MacDesktop implements DesktopBackend {
           if (Math.abs(dx) + Math.abs(dy) > 200) throw new ApiError('limit_exceeded', 'scroll amount too large');
           const point = target ?? before;
           if (point.x < 0 || point.y < 0 || point.x >= this.geometry.width || point.y >= this.geometry.height) throw new ApiError('invalid_request', 'cursor is outside the primary display; provide x and y');
-          await this.nativeCall((client) => client.scroll(point.x, point.y, dx, dy), sessionEpoch);
+          await this.nativeCall((client, guard) => client.scroll(point.x, point.y, dx, dy, guard), sessionEpoch);
           break;
         }
         default: throw new ApiError('invalid_request', `unknown pointer action: ${request.action}`);
       }
-      return this.finish(before, principal);
+      return this.finish(before, principal, sessionEpoch);
     });
   }
 
@@ -389,11 +440,8 @@ export class MacDesktop implements DesktopBackend {
     if (request.action === 'down' || request.action === 'up') throw unsupported('input', 'native held-key input is not implemented');
     if (request.mode === 'paste') throw unsupported('input', 'explicit paste mode is not implemented in the macOS pilot');
     const repeat = Math.max(1, Math.min(100, request.repeat ?? 1));
-    return this.runInput(async () => {
-      await this.refresh();
-      this.requirePermission('input');
-      const sessionEpoch = this.sessionEpoch;
-      const before = await this.nativeCall((client) => client.cursor());
+    return this.runSessionInput(async sessionEpoch => {
+      const before = await this.nativeCall((client) => client.cursor(), sessionEpoch);
       switch (request.action) {
         case 'type':
           if (typeof request.text !== 'string') throw new ApiError('invalid_request', 'type requires text');
@@ -419,7 +467,7 @@ export class MacDesktop implements DesktopBackend {
         }
         default: throw new ApiError('invalid_request', `unknown keyboard action: ${request.action}`);
       }
-      return this.finish(before, principal);
+      return this.finish(before, principal, sessionEpoch);
     });
   }
 

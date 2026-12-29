@@ -45,8 +45,11 @@ export function authenticate(token: string, req: Pick<FastifyRequest, 'headers' 
 
 /** Remove `token` (and signed-URL `sig`) from a URL for logging. */
 export function redactUrl(url: string): string {
-  if (!/[?&](token|sig)=/.test(url)) return url;
-  const u = new URL(url, 'http://x');
+  if (!url.includes('?')) return url;
+  // Match the decoded keys used by authentication, including duplicate spellings.
+  const u = URL.parse(url, 'http://x');
+  if (!u) return '[invalid URL]';
+  if (!u.searchParams.has('token') && !u.searchParams.has('sig')) return url;
   for (const k of ['token', 'sig']) if (u.searchParams.has(k)) u.searchParams.set(k, 'REDACTED');
   return u.pathname + u.search;
 }
@@ -56,6 +59,15 @@ export function isSecure(req: FastifyRequest): boolean {
   const proto = Array.isArray(xf) ? xf[0] : xf;
   if (proto) return proto.split(',')[0].trim().toLowerCase() === 'https';
   return req.protocol === 'https';
+}
+
+function sameOrigin(req: FastifyRequest): boolean {
+  // Proxies must preserve the public Host. Fastify's trustProxy also accepts
+  // X-Forwarded-Host, which must not be allowed to select the trusted origin.
+  const host = req.headers.host;
+  if (!host || /[\s,\\/@?#]/.test(host)) return false;
+  const expected = URL.parse(`${isSecure(req) ? 'https' : 'http'}://${host}`);
+  return expected !== null && req.headers.origin === expected.origin;
 }
 
 function isExempt(req: FastifyRequest): boolean {
@@ -99,6 +111,12 @@ export function registerAuth(app: FastifyInstance, opts: AuthOptions): void {
     if (isExempt(req)) return;
     const src = authenticate(token, req, opts.cookieName);
     if (src) {
+      // SameSite cookies can accompany requests from another port or sibling
+      // domain. A WebSocket starts as a GET but can carry interactive commands.
+      if (src === 'cookie' && (req.headers.upgrade || !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) && !sameOrigin(req)) {
+        const e = new ApiError('permission_denied', 'Cookie-authenticated changes and WebSockets require a matching Origin');
+        return reply.code(e.status).send(e.toBody());
+      }
       (req as FastifyRequest & { authSource: CredentialSource | null }).authSource = src;
       if (src === 'query' && isBrowserPage(req)) {
         const u = new URL(req.url, 'http://x');

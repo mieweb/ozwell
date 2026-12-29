@@ -76,7 +76,14 @@ export async function prepareNebLaunch(argv, cliUrl) {
   // Let the pinned runtime apply its own flags, environment precedence and
   // platform defaults. The same resolved config will be used at startup.
   const { loadConfig } = await import(new URL('../config.js', cliUrl));
-  const { config, args } = loadConfig(process.env, argv, 'neb');
+  let loaded;
+  try {
+    loaded = loadConfig(process.env, argv, 'neb');
+  } catch {
+    // Let Neb's CLI print its parser diagnostic and usage with its own exit code.
+    return { argv };
+  }
+  const { config, args } = loaded;
   if (args.help || args.version || args.rearm || args.emp || args.printMcpTools) return { argv, showHelp: args.help };
   if (localOnly) {
     if (config.orchestratorUrl || args.pairing) throw new Error('Choose either --local-only or an Orchestrator connection.');

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { PNG } from 'pngjs';
 import type { CuaDriverLike, ToolResult } from '@trycua/cua-driver';
+import { trackDesktopDispatch } from '../../src/device/dispatch.js';
 import { SdkWindowsClient, type WindowsSdk } from '../../src/windows/driver.js';
 
 const ok = (data: unknown = {}): ToolResult => ({ text: '', images: [], structuredJson: JSON.stringify(data), isError: false, degraded: false, rawJson: '{}' });
@@ -54,8 +55,33 @@ describe('Windows Cua SDK boundary', () => {
     expect(native.click).toHaveBeenCalledWith({ target: expect.objectContaining({ tag: 'Desktop', inner: { displayId: 'primary' } }), position: expect.objectContaining({ tag: 'Coordinates', inner: { x: 3, y: 2 } }), deliveryMode: 1, button: 1, count: 2 });
     await client.move(4, 3);
     expect(native.callTool).toHaveBeenCalledWith('move_cursor', JSON.stringify({ x: 4, y: 3, scope: 'desktop', delivery_mode: 'foreground' }));
-    await expect(client.scroll(1, 1, 2, 51)).rejects.toMatchObject({ reason: 'invalid_request' });
+    const state = { dispatched: false };
+    await expect(trackDesktopDispatch(state, () => client.scroll(1, 1, 2, 51))).rejects.toMatchObject({ reason: 'invalid_request' });
+    expect(state.dispatched).toBe(false);
     expect(native.callTool).toHaveBeenCalledTimes(1);
+    await client.stop();
+  });
+
+  it('tracks each native input and clipboard write independently of reads', async () => {
+    const { client } = fixture();
+    const reads = { dispatched: false };
+    await trackDesktopDispatch(reads, async () => {
+      await client.start();
+      await client.screen();
+      await client.cursor();
+      await client.clipboardRead();
+      await client.windowState(123, 9007199254740993n);
+    });
+    expect(reads.dispatched).toBe(false);
+    for (const write of [
+      () => client.click(1, 1), () => client.move(1, 1), () => client.scroll(1, 1, 0, 1),
+      () => client.type('fixture'), () => client.press('Return'), () => client.hotkey(['ctrl', 'a']),
+      () => client.clipboardWrite('fixture'),
+    ]) {
+      const state = { dispatched: false };
+      await trackDesktopDispatch(state, write);
+      expect(state.dispatched).toBe(true);
+    }
     await client.stop();
   });
 
@@ -75,8 +101,15 @@ describe('Windows Cua SDK boundary', () => {
     await client.pressElement(123, hwnd, 'exact-token', 'native1');
     expect(native.click).toHaveBeenCalledWith({ target: expect.objectContaining({ tag: 'Window', inner: { pid: 123, windowId: hwnd } }), position: expect.objectContaining({ tag: 'Element', inner: { elementToken: 'exact-token' } }), deliveryMode: 0, button: 0, count: 1 });
     await expect(client.pressElement(123, hwnd, 'exact-token', 'wrong-snapshot')).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    await expect(client.pressElement(123, hwnd, 'exact-token', 'native1')).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    await client.windowState(123, hwnd);
     native.click.mockRejectedValueOnce({ tag: 'Tool', inner: { errorCode: 'background_uipi_blocked', message: 'Higher integrity target refused' } });
-    await expect(client.pressElement(123, hwnd, 'exact-token', 'native1')).rejects.toMatchObject({ reason: 'permission_denied' });
+    const press = () => client.pressElement(123, hwnd, 'exact-token', 'native1');
+    const sent = { dispatched: false }, stale = { dispatched: false };
+    await expect(trackDesktopDispatch(sent, press)).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(sent.dispatched).toBe(true);
+    await expect(trackDesktopDispatch(stale, press)).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    expect(stale.dispatched).toBe(false);
     expect(native.click).toHaveBeenCalledTimes(2);
     await client.stop();
   });

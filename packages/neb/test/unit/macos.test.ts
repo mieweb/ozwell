@@ -11,9 +11,13 @@ import type { PointerRequest } from '../../src/desktop.js';
 
 const log = pino({ level: 'silent' });
 const desktops: MacDesktop[] = [];
-afterEach(async () => { await Promise.all(desktops.splice(0).map((desktop) => desktop.stop())); });
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  await Promise.all(desktops.splice(0).map((desktop) => desktop.stop()));
+});
 
-async function fixture() {
+async function fixture(initial: DesktopSessionStatus['state'] = 'available') {
   const image = await sharp({ create: { width: 200, height: 100, channels: 3, background: '#cccccc' } }).png().toBuffer();
   const window: WindowInfo = { windowId: 42n, pid: 100, appName: 'Test app', title: 'Example', bounds: { x: 10, y: 5, width: 40, height: 20 }, isOnScreen: true };
   const state: WindowStateOutput = { pid: 100, windowId: 42n, snapshotId: 'native1', appName: 'Test app', elementsComplete: true, images: [], elements: [
@@ -34,7 +38,7 @@ async function fixture() {
     windowState: vi.fn(async (): Promise<WindowStateOutput> => state),
     pressElement: vi.fn(async () => ({ effect: 0, route: 0 })),
   } satisfies CuaClient;
-  const session: DesktopSessionStatus = { state: 'available', session_id: 'macos:501:1', session_generation: 'login-1', user: { id: '501', name: 'fixture' } };
+  const session: DesktopSessionStatus = { state: initial, session_id: 'macos:501:1', session_generation: 'login-1', user: { id: '501', name: 'fixture' } };
   const probeSession = vi.fn(async () => ({ ...session }));
   const desktop = new MacDesktop(log, client, probeSession);
   desktops.push(desktop);
@@ -43,6 +47,28 @@ async function fixture() {
 }
 
 describe('macOS logical display and screenshot coordinates', () => {
+  it.each(['lock', 'login change', 'lock and unlock', 'display change'])('discards an encoded image and handle after a %s during toBuffer', async change => {
+    const { desktop, session, client } = await fixture();
+    const add = vi.spyOn(desktop.registry, 'add');
+    const encode = vi.spyOn(sharp.prototype, 'toBuffer').mockImplementationOnce(async () => {
+      if (change === 'login change') session.session_generation = 'login-2';
+      else if (change === 'display change') {
+        client.screen.mockResolvedValueOnce({ width: 120, height: 50, pixelWidth: 240, pixelHeight: 100, scale: 2 });
+        await desktop.displays();
+      } else {
+        session.state = 'locked';
+        if (change === 'lock and unlock') {
+          await desktop.sessionStatus();
+          session.state = 'available';
+        }
+      }
+      return Buffer.from('private');
+    });
+    await expect(desktop.screenshot()).rejects.toMatchObject({ reason: change === 'lock' ? 'target_unavailable' : 'stale_geometry' });
+    expect(encode).toHaveBeenCalledOnce();
+    expect(add).not.toHaveBeenCalled();
+  });
+
   it('maps a full Retina capture from raster pixels into logical input points', async () => {
     const { desktop, client } = await fixture();
     const screenshot = await desktop.screenshot();
@@ -50,7 +76,11 @@ describe('macOS logical display and screenshot coordinates', () => {
     expect(screenshot.entry.nativeSize).toEqual({ width: 100, height: 50 });
     expect(screenshot.entry.scale).toBe(0.5);
     await desktop.pointerAction({ action: 'click', x: 100, y: 50, screenshot_id: screenshot.entry.id });
-    expect(client.click).toHaveBeenCalledWith(50, 25, 'left', 1);
+    expect(client.click).toHaveBeenCalledWith(50, 25, 'left', 1, expect.any(Function));
+    await desktop.pointerAction({ action: 'click', x: 1, y: 1, screenshot_id: screenshot.entry.id });
+    expect(client.click).toHaveBeenLastCalledWith(0.5, 0.5, 'left', 1, expect.any(Function));
+    await desktop.pointerAction({ action: 'click', x: 199, y: 99, screenshot_id: screenshot.entry.id });
+    expect(client.click).toHaveBeenLastCalledWith(99.5, 49.5, 'left', 1, expect.any(Function));
     expect((await desktop.displays())[0].scale).toBe(2);
   });
 
@@ -62,7 +92,7 @@ describe('macOS logical display and screenshot coordinates', () => {
     expect(screenshot.entry.nativeSize).toEqual({ width: 40, height: 20 });
     expect(screenshot.entry.imageSize).toEqual({ width: 40, height: 20 });
     await desktop.pointerAction({ action: 'move', x: 20, y: 10, screenshot_id: screenshot.entry.id });
-    expect(client.move).toHaveBeenCalledWith(30, 15);
+    expect(client.move).toHaveBeenCalledWith(30, 15, expect.any(Function));
   });
 
   it('rejects stale display geometry and moved window targets before delivering input', async () => {
@@ -107,6 +137,102 @@ describe('macOS logical display and screenshot coordinates', () => {
 });
 
 describe('macOS native actions', () => {
+  it.each(['lock', 'login change', 'lock and unlock'])('does not dispatch a clipboard write after a %s during helper reconnection', async change => {
+    const { desktop, client, session } = await fixture();
+    const disconnected = new CuaConnectionError('helper disconnected', 'clipboard', undefined);
+    client.clipboardRead.mockRejectedValueOnce(disconnected);
+    await expect(desktop.ctl().clipboard.read()).rejects.toBe(disconnected);
+    client.start.mockImplementationOnce(async () => {
+      if (change === 'login change') session.session_generation = 'login-2';
+      else {
+        session.state = 'locked';
+        if (change === 'lock and unlock') {
+          await desktop.sessionStatus();
+          session.state = 'available';
+        }
+      }
+    });
+    await expect(desktop.ctl().clipboard.write({ text: 'private' })).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(client.clipboardWrite).not.toHaveBeenCalled();
+    expect(client.clipboardRead).toHaveBeenCalledOnce();
+  });
+
+  it('does not dispatch an input callback when login changes during driver initialization', async () => {
+    const { desktop, session, client } = await fixture('locked');
+    session.state = 'available';
+    client.start.mockImplementationOnce(async () => { session.session_generation = 'login-2'; });
+    await expect(desktop.nativeCall(driver => driver.type('private'))).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(client.type).not.toHaveBeenCalled();
+  });
+
+  it('does not rebind queued input to a new available login', async () => {
+    const { desktop, session, client } = await fixture();
+    const earlier = desktop.runInput(async () => {
+      session.session_generation = 'login-2';
+      await desktop.sessionStatus();
+    });
+    const queued = desktop.keyboardAction({ action: 'type', text: 'private' });
+    await earlier;
+    await expect(queued).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    expect(client.type).not.toHaveBeenCalled();
+  });
+
+  it.each(['locked startup', 'disconnect'])('recovers the display on the first capabilities probe after %s', async circumstance => {
+    const { desktop, client, session } = await fixture(circumstance === 'locked startup' ? 'locked' : 'available');
+    const a11y = new MacA11y('auto', log, desktop);
+    if (circumstance === 'disconnect') {
+      const failure = new CuaConnectionError('lost connection', 'input', undefined);
+      client.click.mockRejectedValueOnce(failure);
+      await expect(desktop.pointerAction({ action: 'click', x: 1, y: 1 })).rejects.toBe(failure);
+    }
+    expect(desktop.status().display.connected).toBe(false);
+    client.screen.mockClear();
+    session.state = 'available';
+    expect(await a11y.capability()).toMatchObject({ available: true });
+    expect(desktop.status().display).toMatchObject({ connected: true, width: 100 });
+    await a11y.capability();
+    expect(client.screen).toHaveBeenCalledOnce();
+    expect(client.click).toHaveBeenCalledTimes(circumstance === 'disconnect' ? 1 : 0);
+  });
+
+  it('keeps permission and disconnect evidence fresh on routine status polls', async () => {
+    const { desktop, client } = await fixture();
+    client.permissions.mockResolvedValue({ accessibility: false, screenRecording: false });
+    expect((await desktop.sessionStatus()).state).toBe('available');
+    expect(desktop.status().features.input.available).toBe(false);
+    expect(desktop.status().features.screenshot.available).toBe(false);
+    client.screen.mockRejectedValueOnce(new CuaConnectionError('helper disconnected', 'screenshot', undefined));
+    expect((await desktop.sessionStatus()).state).toBe('unavailable');
+    expect(desktop.status().display.connected).toBe(false);
+    expect((await desktop.sessionStatus()).state).toBe('available');
+    expect(desktop.status().display.connected).toBe(true);
+  });
+
+  it('coalesces and bounds stalled readiness checks without accepting a late result from a locked console', async () => {
+    const { desktop, client, session } = await fixture('locked');
+    vi.useFakeTimers();
+    let release!: () => void;
+    client.screen.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return { width: 100, height: 50, pixelWidth: 200, pixelHeight: 100, scale: 2 };
+    });
+    session.state = 'available';
+    const polls = Promise.all([desktop.sessionStatus(), desktop.sessionStatus()]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect((await polls).map(status => status.state)).toEqual(['unavailable', 'unavailable']);
+    expect((await desktop.sessionStatus()).state).toBe('unavailable');
+    expect(client.start).toHaveBeenCalledOnce();
+    expect(client.screen).toHaveBeenCalledOnce();
+    session.state = 'locked';
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(desktop.status().display.connected).toBe(false);
+    session.state = 'available';
+    expect((await desktop.sessionStatus()).state).toBe('available');
+    expect(desktop.status().display.connected).toBe(true);
+    expect(client.type).not.toHaveBeenCalled();
+  });
+
   it.each(['locked', 'inactive', 'unknown'] as const)('blocks native desktop access while %s and keeps session diagnostics available', async (state) => {
     const { desktop, client, session } = await fixture();
     session.state = state;
@@ -196,7 +322,7 @@ describe('macOS native actions', () => {
 
     await desktop.pointerAction({ action: 'click', x: 6, y: 6 });
     expect(client.start).toHaveBeenCalledTimes(2);
-    expect(client.click).toHaveBeenNthCalledWith(2, 6, 6, 'left', 1);
+    expect(client.click).toHaveBeenNthCalledWith(2, 6, 6, 'left', 1, expect.any(Function));
     expect(desktop.status().display).toMatchObject({ connected: true, error: null });
     expect(desktop.status().features.input.available).toBe(true);
   });

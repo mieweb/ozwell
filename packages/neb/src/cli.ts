@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import pino from 'pino';
 import { spawn } from 'node:child_process';
-import { existsSync, openSync, writeSync } from 'node:fs';
+import { openSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { hostname } from 'node:os';
 import { helpFor, loadConfig, sessionEnv } from './config.js';
@@ -80,23 +80,6 @@ function openInBrowser(url: string, log: pino.Logger) {
   }
 }
 
-/** tools/list over plain JSON-RPC against an MCP endpoint (auth disabled). */
-async function listOwnMcpTools(url: string) {
-  const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
-  const rpc = async (body: object) => {
-    const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
-    const text = await r.text();
-    const json = text.trimStart().startsWith('{') ? text : text.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5)).join('');
-    return { res: r, msg: json ? JSON.parse(json) : null };
-  };
-  const init = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'catalog', version: '1' } } });
-  headers['mcp-session-id'] = init.res.headers.get('mcp-session-id') ?? '';
-  await rpc({ jsonrpc: '2.0', method: 'notifications/initialized' });
-  const list = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
-  await fetch(url, { method: 'DELETE', headers }).catch(() => undefined);
-  return (list.msg?.result?.tools ?? []).map((t: any) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
-}
-
 async function main() {
   const service = 'neb' as const;
   product = service === 'neb' ? 'nebuchadnezzar' : 'ozwell-computer';
@@ -128,15 +111,19 @@ async function main() {
   }
   if (service === 'neb') {
     const sharingFile = config.sharingFile ?? defaultSharingFile();
-    if (!args.printMcpTools && !existsSync(sharingFile)) {
-      if (process.stdin.isTTY && process.stdout.isTTY) await configureSharing(['--sharing-file', sharingFile]);
-      else if (config.orchestratorUrl) throw new Error('Open this installer in a terminal to choose what to share, or save your choices with neb configure before pairing.');
+    let policy = await loadSharing(sharingFile);
+    if (!policy && !args.printMcpTools) {
+      if (!process.stdin.isTTY || !process.stdout.isTTY) {
+        throw new Error('Open Neb in a terminal to choose what to share, or run neb configure --share <selection> before unattended startup.');
+      }
+      policy = (await configureSharing(['--sharing-file', sharingFile])).policy;
     }
-    const policy = await loadSharing(config.sharingFile);
-    config.sharedAssets = [...policy.assets];
-    config.fsRoot = policy.fs_root ?? config.fsRoot;
-    config.exec = policy.assets.includes('shell') || policy.assets.includes('files');
-    if (!hasAsset(config, 'desktop')) config.a11y = 'off';
+    if (policy) {
+      config.sharedAssets = [...policy.assets];
+      config.fsRoot = policy.fs_root ?? config.fsRoot;
+      config.exec = policy.assets.includes('shell') || policy.assets.includes('files');
+      if (!hasAsset(config, 'desktop')) config.a11y = 'off';
+    }
   }
   // Before anything connects to the bus or spawns: children inherit process.env.
   Object.assign(process.env, sessionEnv(process.env));
@@ -177,7 +164,7 @@ async function main() {
 
   let desktop: DesktopBackend;
   let a11y: AccessibilityBackend | null;
-  if (service === 'neb' && !hasAsset(config, 'desktop')) {
+  if (offline || (service === 'neb' && !hasAsset(config, 'desktop'))) {
     desktop = new UnsharedDesktop(config.backend);
     a11y = null;
   } else if (config.backend === 'macos') {
@@ -193,43 +180,49 @@ async function main() {
     desktop = native;
     a11y = config.a11y === 'off' ? null : new WindowsA11y(config.a11y, log, native);
   } else {
-    const x11 = new Desktop(config.display, log, () => requireDesktop({ desktop, config }));
+    const checkSession = () => requireDesktop({ desktop, config });
+    const x11 = new Desktop(config.display, log, checkSession);
     desktop = x11;
-    a11y = config.a11y === 'off' ? null : new A11y(config.a11y, log, x11);
+    a11y = config.a11y === 'off' ? null : new A11y(config.a11y, log, x11, checkSession);
   }
-  const pty = hasAsset(config, 'shell') && await ptyAvailable();
+  const pty = !offline && hasAsset(config, 'shell') && await ptyAvailable();
   const ctx: import('./server.js').AppContext = { config, desktop, token, version: VERSION, a11y, ptyAvailable: pty, log, emergency };
   const stateFile = config.connectorStateFile ?? join(dirname(config.tokenFile), 'device.json');
   const runtime = (await import('./device/runtime.js')).createNebRuntime(ctx, stateFile, config.deviceName);
   ctx.broker = runtime.broker;
+  if (offline) {
+    // Inventory uses only the in-memory MCP transport. Never start a listener
+    // or a device session to describe tools before the owner has configured Neb.
+    try {
+      const { tools } = await runtime.listTools();
+      const catalog = tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+      process.stdout.write(JSON.stringify({ tools: catalog }, null, 2) + '\n');
+    } finally {
+      await runtime.close();
+      await desktop.stop();
+    }
+    return;
+  }
   app = await buildServer(ctx);
   app.server.on('connection', (socket) => {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
   });
 
-  if (args.printMcpTools) {
-    // The catalog the orchestrator proxies (orchestrator/ reads docs/mcp-tools.json).
-    await app.listen({ port: 0, host: '127.0.0.1' });
-    const port = (app.server.address() as { port: number }).port;
-    process.stdout.write(JSON.stringify({ tools: await listOwnMcpTools(`http://127.0.0.1:${port}/mcp`) }, null, 2) + '\n');
-    await app.close();
-    return;
-  }
-
   await desktop.start();
-
-
-
-
   const { DeviceConnector } = await import('./device/connector.js');
-  connector = config.orchestratorUrl ? new DeviceConnector({
+  connector = new DeviceConnector({
     url: config.orchestratorUrl, enrollmentTokenFile: config.enrollmentTokenFile,
     promptEnrollmentKey: service === 'neb' ? promptEnrollmentKey : undefined,
     stateFile, name: config.deviceName, runtime,
-  }) : null;
-  if (connector) await connector.start(args.pairing?.key);
-  await app.listen({ port: config.port, host: config.host });
+  });
+  try {
+    await connector.start(args.pairing?.key);
+    await app.listen({ port: config.port, host: config.host });
+  } catch (error) {
+    await connector.stop();
+    throw error;
+  }
 
   const addr = app.server.address();
   const port = typeof addr === 'object' && addr ? addr.port : config.port;
@@ -259,10 +252,7 @@ async function main() {
     log.info({ sig }, service === 'neb' ? 'Dream is gone from me — Nebuchadnezzar standing down.' : 'shutting down');
     const t = setTimeout(() => process.exit(1), 5000);
     t.unref();
-    await connector?.stop();
-    await app?.close().catch(() => undefined);
-
-
+    await Promise.all([app?.close().catch(() => undefined), connector?.stop()]);
     await desktop.stop();
     await a11y?.close();
     process.exit(0);

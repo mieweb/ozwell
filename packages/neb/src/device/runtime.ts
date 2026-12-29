@@ -18,6 +18,7 @@ interface ClientSlot {
 /** Adapts the owner's selected assets to the same connector interface as a provisioned appliance. */
 class NebRuntime implements ConnectorRuntime {
   private clients = new Map<string | typeof INVENTORY, ClientSlot>();
+  private generation = 0;
   readonly broker: DeviceBroker;
   readonly log: AppContext['log'];
   constructor(private ctx: AppContext, stateFile: string, private name?: string) {
@@ -34,8 +35,10 @@ class NebRuntime implements ConnectorRuntime {
   }
   assertSafe() { this.ctx.emergency?.assertSafe(); }
   async close() {
-    await Promise.allSettled([...this.clients.values()].map(async ({ pending }) => (await pending).close()));
+    this.generation++;
+    const previous = [...this.clients.values()];
     this.clients.clear();
+    await Promise.allSettled(previous.map(async ({ pending }) => (await pending).close()));
   }
 
   private async connectClient(caller: string) {
@@ -72,6 +75,7 @@ class NebRuntime implements ConnectorRuntime {
         if (this.clients.get(caller) === slot) this.clients.delete(caller);
         throw error;
       });
+      if (this.clients.get(caller) !== slot) throw new Error('Device runtime is closed');
       return await work(client);
     } finally {
       slot.active--;
@@ -83,9 +87,17 @@ class NebRuntime implements ConnectorRuntime {
     return this.withClient(caller, client => client.callTool({ name, arguments: args }, undefined, { timeout: 11 * 60_000 }));
   }
 
+  listTools() {
+    return this.withClient(INVENTORY, client => client.listTools());
+  }
+
   async status(): Promise<Omit<ComputerDeviceStatus, 'lease' | 'coordination'>> {
+    // A previous connector's heartbeat may finish after a restart. It must
+    // not open an inventory client in the new connector's pool.
+    const generation = this.generation;
     const session = await sessionInfo(this.ctx);
-    const inventory = await this.withClient(INVENTORY, client => client.listTools());
+    if (generation !== this.generation) throw new Error('Device runtime is closed');
+    const inventory = await this.listTools();
     const nativeUnsupported = new Set(['drag', 'activate_window', 'launch_app']);
     const tools = inventory.tools.map((t) => t.name).filter((name) =>
       (DESKTOP_TOOLS.has(name) || SHELL_TOOLS.has(name) || FILE_TOOLS.has(name) || name === 'get_session') &&
@@ -99,12 +111,12 @@ class NebRuntime implements ConnectorRuntime {
       tools,
       ...(hasAsset(this.ctx.config, 'desktop') ? {
         viewer: this.viewer(),
-        features: { ...this.ctx.desktop.status().features, vnc: { available: false, limitation: 'Use the session-checked desktop preview' } },
+        features: { ...this.ctx.desktop.status().features, vnc: { available: false, limitation: 'Use the session-checked desktop viewer' } },
       } : {}),
     };
   }
 }
 
-export function createNebRuntime(ctx: AppContext, stateFile: string, name?: string): ConnectorRuntime {
+export function createNebRuntime(ctx: AppContext, stateFile: string, name?: string): ConnectorRuntime & Pick<NebRuntime, 'listTools' | 'close'> {
   return new NebRuntime(ctx, stateFile, name);
 }

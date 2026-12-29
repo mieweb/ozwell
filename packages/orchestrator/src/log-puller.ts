@@ -134,7 +134,7 @@ export function tagExport(buf: Buffer, extra: Buffer): { body: Buffer; entries: 
   return { body: Buffer.concat(out), entries, cursor };
 }
 
-/** Read at most `limit` bytes of a body, then cancel the rest. */
+/** Keep at most `limit` bytes. At the boundary, wait for EOF or actual overflow. */
 export async function readBounded(res: Response, limit: number): Promise<{ buf: Buffer; truncated: boolean }> {
   if (!res.body) return { buf: Buffer.alloc(0), truncated: false };
   const reader = res.body.getReader();
@@ -143,12 +143,15 @@ export async function readBounded(res: Response, limit: number): Promise<{ buf: 
   for (;;) {
     const { done, value } = await reader.read();
     if (done) return { buf: Buffer.concat(parts), truncated: false };
+    if (!value.length) continue;
+    const remaining = limit - size;
+    if (value.length > remaining) {
+      if (remaining > 0) parts.push(value.subarray(0, remaining));
+      await reader.cancel().catch(() => undefined);
+      return { buf: Buffer.concat(parts), truncated: true };
+    }
     parts.push(value);
     size += value.length;
-    if (size >= limit) {
-      await reader.cancel().catch(() => undefined);
-      return { buf: Buffer.concat(parts).subarray(0, limit), truncated: true };
-    }
   }
 }
 

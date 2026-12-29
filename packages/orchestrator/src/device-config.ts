@@ -3,6 +3,10 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import type { BrowserOidcOptions } from './browser-oidc.ts';
 
+export function nebNpmPairingAvailable(env: NodeJS.ProcessEnv): boolean {
+  return env.ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE === 'true';
+}
+
 export function browserOidcConfig(env: NodeJS.ProcessEnv): BrowserOidcOptions | undefined {
   const {
     ORCHESTRATOR_OIDC_ISSUER: issuer,

@@ -5,7 +5,7 @@ Neb shares the desktop, shell and files selected by the computer's owner and con
 Use **Add device** on your Orchestrator to obtain a one-time pairing URL. With Node.js 24 or newer installed, run:
 
 ```sh
-npx ozwell neb 'https://orchestrator.example.com/pair/<key>'
+npx ozwell neb "https://orchestrator.example.com/pair/<key>"
 ```
 
 With **Desktop** shared and the computer unlocked, choose **Open desktop** in the signed-in Orchestrator dashboard. The browser connects to Orchestrator over HTTPS and Neb connects outbound over WSS. Keep Neb's local port private. For a local viewer, run `npx ozwell neb --local-only --open`. Input starts off in both viewers. Choose **Enable control** to send mouse and keyboard events and press Escape to stop.

@@ -25,6 +25,18 @@ function fixture() {
 }
 
 describe('device runtime MCP client pool', () => {
+  it('does not reopen the inventory transport when a heartbeat finishes after shutdown', async () => {
+    const r = fixture();
+    const connect = vi.spyOn(Client.prototype, 'connect');
+    const status = r.status();
+    const closed = r.close?.();
+    await expect(status).rejects.toThrow('Device runtime is closed');
+    await closed;
+    expect(connect).not.toHaveBeenCalled();
+    await expect(r.status()).resolves.toMatchObject({ tools: ['get_session'] });
+    expect(connect).toHaveBeenCalledOnce();
+  });
+
   it('retires idle callers while preserving a shared client until all of its calls settle', async () => {
     const r = fixture();
     let finish!: () => void;

@@ -7,7 +7,6 @@ import fastifyWebsocket from '@fastify/websocket';
 import fastifySwagger from '@fastify/swagger';
 import fastifySwaggerUi from '@fastify/swagger-ui';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Logger } from 'pino';
 import type { Config } from './config.js';
@@ -22,7 +21,7 @@ import webRoutes, { webBuild } from './web/routes.js';
 import mcpRoutes from './mcp/server.js';
 import { m, render as renderMetrics, setCpus, setVersion } from './metrics.js';
 import { errors, media } from './routes/schemas.js';
-import { requireDesktop } from './device/session-info.js';
+import { beginDesktopRead, requireDesktop } from './device/session-info.js';
 import type { EmergencyCircuit } from './neb/emergency.js';
 import { assetRoute, requireAsset } from './neb/assets.js';
 
@@ -176,19 +175,44 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     if (path === '/health' || path === '/mcp' || path === '/api/v1/session' || path === '/api/v1/capabilities' || path === '/' || path === '/index.html' || path === '/favicon.ico' || path.startsWith('/static/') || path.startsWith('/novnc/') || path.startsWith('/api/docs')) return;
     if (path.startsWith('/api/') || path.startsWith('/files/')) throw new ApiError('permission_denied', 'This API is not an owner-shared Neb asset');
   });
+  // onSend also covers handlers that send binary data directly with reply.send().
+  const pendingReads = new WeakMap<FastifyRequest, () => Promise<void>>();
+  app.addHook('onSend', async (req, reply, payload) => {
+    const verify = pendingReads.get(req);
+    if (!verify) return payload;
+    pendingReads.delete(req);
+    try {
+      await verify();
+      return payload;
+    } catch (error) {
+      // Discard the capture handle and geometry along with the image bytes.
+      for (const key of ['x-screenshot-id', 'x-image-size', 'x-native-size', 'x-scale', 'x-origin']) reply.removeHeader(key);
+      throw error;
+    }
+  });
   // Hold admission until the route's actual work settles, including when its
   // HTTP client disconnects early. Signed URLs pass through this hook too.
   app.addHook('onRoute', route => {
     if (assetRoute(route.url) !== 'desktop' || route.url === '/websockify') return;
     const handler = route.handler;
     route.handler = async function (req, reply) {
-      const run = async () => { await requireDesktop(ctx); return handler.call(this, req, reply); };
+      const run = async () => {
+        ctx.emergency?.assertSafe();
+        // Finding elements uses POST. The bounds update reads the window again after a delay.
+        if (req.method === 'GET' || req.method === 'HEAD' || route.url === '/api/v1/a11y/find' || route.url === '/api/v1/windows/:id/bounds') {
+          const verify = await beginDesktopRead(ctx);
+          if (verify) pendingReads.set(req, verify);
+        } else {
+          await requireDesktop(ctx);
+        }
+        return handler.call(this, req, reply);
+      };
       return ctx.broker ? ctx.broker.withLocalControl(run) : run();
     };
   });
 
-  // The build copies the desktop viewer assets to dist/web/static.
-  const staticDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'web', 'static');
+  // Source and packaged builds both keep the viewer next to the server module.
+  const staticDir = fileURLToPath(new URL('./web/static/', import.meta.url));
   await app.register(fastifyStatic, { root: staticDir, prefix: '/static/', index: false });
 
   traceRequests(app);

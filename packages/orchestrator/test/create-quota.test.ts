@@ -123,3 +123,95 @@ describe('per-owner create admission', () => {
     expect(provider.create).toHaveBeenCalledOnce();
   });
 });
+
+describe('per-instance start admission', () => {
+  const stopped = async (provider: Provider, owner: string, id?: string) =>
+    Object.assign(await provider.create({ owner: { id: owner }, id }), { stopped: true, status: 'exited' });
+
+  it('shares a provider start across HTTP modes while unrelated instances proceed independently', async () => {
+    const { provider, plain, managed } = await fixture();
+    const a = await stopped(provider, 'alice'), b = await stopped(provider, 'bob');
+    const starting = gate(), finish = gate();
+    const start = provider.start;
+    const starts = vi.spyOn(provider, 'start').mockImplementationOnce(async id => {
+      starting.open();
+      await finish.wait;
+      return start(id);
+    });
+    try {
+      const first = call(plain, 'alice', 'first', a.id);
+      await starting.wait;
+      const second = call(managed, 'alice', 'second', a.id);
+      await expect(call(plain, 'bob', 'other', b.id)).resolves.toMatchObject({ instance_id: b.id, stopped: false });
+      expect(starts.mock.calls).toEqual([[a.id], [b.id]]);
+      finish.open();
+      for (const result of await Promise.all([first, second])) expect(result).toMatchObject({ instance_id: a.id, stopped: false });
+      expect(starts).toHaveBeenCalledTimes(2);
+    } finally { finish.open(); }
+  });
+
+  it('keeps a start shared while the provider still reports stopped during boot', async () => {
+    const { provider, plain, managed } = await fixture();
+    const computer = await stopped(provider, 'alice');
+    const polling = gate(), finish = gate();
+    const get = provider.get;
+    const gets = vi.spyOn(provider, 'get');
+    const starts = vi.spyOn(provider, 'start').mockImplementationOnce(async () => {
+      gets.mockImplementationOnce(async id => {
+        polling.open();
+        await finish.wait;
+        return get(id);
+      });
+      return computer;
+    });
+    try {
+      const first = call(managed, 'alice', 'first', computer.id);
+      await polling.wait;
+      const second = call(plain, 'alice', 'second', computer.id);
+      await vi.waitFor(() => expect(gets).toHaveBeenCalledTimes(4));
+      Object.assign(computer, { stopped: false, status: 'running' });
+      finish.open();
+      for (const result of await Promise.all([first, second])) expect(result.stopped).toBe(false);
+      expect(starts).toHaveBeenCalledOnce();
+    } finally { finish.open(); }
+  });
+
+  it('checks ownership and stopped state again before issuing a start', async () => {
+    const { provider, plain } = await fixture();
+    const computer = await provider.create({ owner: { id: 'alice' } });
+    const stale = { ...computer, stopped: true, status: 'exited' };
+    const starts = vi.spyOn(provider, 'start');
+    const gets = vi.spyOn(provider, 'get').mockResolvedValueOnce(stale);
+    await expect(call(plain, 'alice', 'first', computer.id)).resolves.toMatchObject({ instance_id: computer.id, stopped: false });
+    gets.mockResolvedValueOnce(stale).mockResolvedValueOnce({ ...stale, owner: 'bob' });
+    await expect(call(plain, 'alice', 'second', computer.id)).resolves.toMatchObject({ error: { reason: 'target_unavailable' } });
+    expect(starts).not.toHaveBeenCalled();
+  });
+
+  it('shares failures only with the admitted owner and lets the new owner retry after settlement', async () => {
+    const { provider, plain, managed } = await fixture();
+    const { id } = await stopped(provider, 'alice');
+    const starting = gate(), fail = gate();
+    const gets = vi.spyOn(provider, 'get');
+    const starts = vi.spyOn(provider, 'start').mockImplementationOnce(async () => {
+      starting.open();
+      await fail.wait;
+      throw new Error('alice-specific failure');
+    });
+    try {
+      const first = call(plain, 'alice', 'first', id);
+      await starting.wait;
+      const second = call(managed, 'alice', 'second', id);
+      await vi.waitFor(() => expect(gets).toHaveBeenCalledTimes(3));
+      await stopped(provider, 'bob', id);
+      const other = call(plain, 'bob', 'other', id);
+      await vi.waitFor(() => expect(gets).toHaveBeenCalledTimes(4));
+      fail.open();
+      for (const result of await Promise.all([first, second])) expect(result.error.message).toBe('alice-specific failure');
+      await expect(other).resolves.toMatchObject({ error: { reason: 'target_unavailable' } });
+      expect(starts).toHaveBeenCalledOnce();
+      await expect(call(managed, 'bob', 'retry', id)).resolves.toMatchObject({ instance_id: id, stopped: false });
+      expect(starts).toHaveBeenCalledTimes(2);
+    } finally { fail.open(); }
+  });
+});

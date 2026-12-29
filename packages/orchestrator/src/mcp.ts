@@ -218,6 +218,7 @@ function finishToolSpan(span: Span, result: any): { outcome: 'ok' | 'error'; rea
 // Both HTTP modes build a fresh MCP server per request. Coordinate on the
 // shared provider so each owner sees prior creates before checking quota.
 const createQueues = new WeakMap<Provider, Map<string, Promise<void>>>();
+const activeStarts = new WeakMap<Provider, Map<string, { owner: string; result: ReturnType<typeof waitReady> }>>();
 
 async function admitCreate<T>({ provider, maxInstances }: OrchestratorDeps, owner: string, work: () => Promise<T>): Promise<T> {
   if (maxInstances === undefined) return work();
@@ -277,21 +278,62 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
   };
   const observed = (c: Computer, ready: boolean) => { ops?.observe(c, ready); return text({ ...summary(c), ready }); };
 
-  /** A computer the requester owns, or a not-found error (others' computers are invisible). */
-  const mine = async (id: unknown): Promise<Computer> => {
+  const instanceId = (id: unknown) => {
     if (typeof id !== 'string' || !id) throw new InstanceError('invalid_request', 'instance_id is required');
+    return id;
+  };
+  /** A computer the requester owns, or a not-found error (others' computers are invisible). */
+  const mine = async (value: unknown): Promise<Computer> => {
+    const id = instanceId(value);
     const c = await timed('get', () => provider.get(id));
-    deps.cache?.set(c, id); // every fresh lookup refreshes (or drops) the cached entry
+    deps.cache?.set(c?.id === id ? c : null, id); // never cache a different allocation under this ID
     return requireOwned(c, id, user.id);
   };
 
   const waitForMine = (c: Computer, starting = false) =>
     waitReady(provider, requireOwned(c, c.id, user.id), deps.readyTimeoutMs ?? CREATE_WAIT_MS, starting);
 
+  const startComputer = async (initial: Computer) => {
+    const { id } = initial;
+    // Every caller has done its own ownership lookup. Never share an old
+    // owner's start result or provider error after an instance ID is reused.
+    let starts = activeStarts.get(provider);
+    const active = starts?.get(id);
+    if (active) {
+      if (active.owner !== user.id) throw new InstanceError('target_unavailable', 'computer allocation changed; call list_computers');
+      linkOp(ops?.inFlight(id));
+      return active.result;
+    }
+    if (!initial.stopped || settling(initial)) {
+      linkOp(ops?.inFlight(id));
+      return waitForMine(initial, initial.stopped);
+    }
+    if (!starts) {
+      starts = new Map();
+      activeStarts.set(provider, starts);
+    }
+    // Recheck inside admission. A delayed lookup can outlive another start,
+    // and starting an already running computer can restart it.
+    const result = Promise.resolve().then(async () => {
+      const current = await mine(id);
+      if (!current.stopped || settling(current)) {
+        linkOp(ops?.inFlight(id));
+        return waitForMine(current, current.stopped);
+      }
+      const started = await operation('start', id, () => provider.start(id));
+      deps.cache?.delete(id); // another lookup may have cached the old URL while starting
+      // The provider can continue reporting stopped while it boots.
+      return waitForMine(requireOwned(started, id, user.id), true);
+    });
+    starts.set(id, { owner: user.id, result });
+    try { return await result; }
+    finally { starts.delete(id); }
+  };
+
   /** For desktop tools: a cached running computer, else a fresh lookup. */
-  const target = async (id: unknown): Promise<{ c: Computer; hit: boolean }> => {
-    const cached = typeof id === 'string' ? deps.cache?.get(id) : undefined;
-    if (cached && cached.owner === user.id) return { c: cached, hit: true };
+  const target = async (id: string): Promise<{ c: Computer; hit: boolean }> => {
+    const cached = deps.cache?.get(id);
+    if (cached && cached.id === id && cached.owner === user.id) return { c: cached, hit: true };
     return { c: await mine(id), hit: false };
   };
   const cacheResult = (result: 'hit' | 'miss' | 'revalidated') => {
@@ -321,7 +363,9 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     };
   };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances, !!provider.stop), ...proxied, ...(deps.devices ? deviceTools : [])] }));
+  const tools = [...managementTools(deps.maxInstances, !!provider.stop), ...proxied, ...(deps.devices ? deviceTools : [])];
+  const advertisedNames = new Set(tools.map(tool => tool.name));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
   server.setRequestHandler(CallToolRequestSchema, (req, extra): Promise<any> => {
     const { name } = req.params;
@@ -341,7 +385,9 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
         end = finishToolSpan(span, result);
         return result;
       } finally {
-        deps.metrics?.observeToolCall(name, end.outcome, (performance.now() - t0) / 1000, end.reason);
+        // The registry retains a counter and histogram for every distinct label.
+        const tool = advertisedNames.has(name) ? name : 'unknown';
+        deps.metrics?.observeToolCall(tool, end.outcome, (performance.now() - t0) / 1000, end.reason);
         span.end();
       }
     });
@@ -380,16 +426,9 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
           return observed(c, ready);
         }
         case 'start_computer': {
-          const c0 = await mine(args.instance_id);
-          // Only stopped ones: a provider's start may restart a running computer.
-          // A start already in flight (another call) is joined, not counted twice.
-          // A computer still being created isn't started again (on opensource-server that
-          // would queue a restart job against it): it is waited for like get_computer.
-          const stopped = c0.stopped && !settling(c0);
-          const started = stopped ? await operation('start', c0.id, () => provider.start(c0.id)) : c0;
-          deps.cache?.delete(c0.id); // its URL may change on start: the next desktop call looks it up
-          if (!stopped) linkOp(ops?.inFlight(c0.id));
-          const { c, ready } = await waitForMine(started, c0.stopped);
+          const initial = await mine(args.instance_id);
+          deps.cache?.delete(initial.id); // its URL may change on start
+          const { c, ready } = await startComputer(initial);
           return observed(c, ready);
         }
         case 'stop_computer': {
@@ -408,20 +447,24 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
         }
         default: {
           if (!proxiedNames.has(name)) return fail('invalid_request', `unknown tool ${name}`);
-          let { c, hit } = await target(args.instance_id);
+          const id = instanceId(args.instance_id);
+          const { c, hit } = await target(id);
           cacheResult(hit ? 'hit' : 'miss');
           const { instance_id: _drop, ...rest } = args;
-          const managed = deps.devices?.store.managed(c.owner, c.id);
-          if (managed && deps.devices) {
-            if (!managed.device_id) return fail('target_unavailable', 'Waiting for the provisioned desktop to enroll.');
-            const { lease_id, fence, ...toolArgs } = rest;
-            return callDeviceTool(deps.devices, user, 'device_call', {
-              device_id: managed.device_id, name, arguments: toolArgs, lease_id, fence,
-            });
-          }
           // The computer shows this as the agent's name, so never the user's.
           const agent = user.agentName ?? 'agent';
           const call = (c: Computer) => {
+            // An ID can be reallocated to a managed device during a failed
+            // direct call. Resolve the route on every attempt, including retries.
+            requireOwned(c, id, user.id);
+            const managed = deps.devices?.store.managed(user.id, id);
+            if (managed && deps.devices) {
+              if (!managed.device_id) return fail('target_unavailable', 'Waiting for the provisioned desktop to enroll.');
+              const { lease_id, fence, ...toolArgs } = rest;
+              return callDeviceTool(deps.devices, user, 'device_call', {
+                device_id: managed.device_id, name, arguments: toolArgs, lease_id, fence,
+              });
+            }
             if (c.stopped) return stoppedError(c);
             if (!c.internalUrl || !c.token) return fail('target_unavailable', `computer ${c.id} is ${c.status} and not reachable`);
             const url = c.internalUrl, token = c.token;
@@ -439,18 +482,16 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
             return await call(c);
           } catch (e) {
             if (!notDelivered(e)) throw e;
-            deps.cache?.delete(c.id);
+            deps.cache?.delete(id);
             if (hit) {
               // The cached entry may be stale: look it up again and retry once.
               cacheResult('revalidated');
-              c = await mine(c.id);
-              hit = false;
-              return await call(c);
+              return await call(await mine(id));
             }
             if (!(e instanceof InstanceError && e.unreachable)) throw e;
             // Best effort: a failed lookup keeps the original error.
-            const now = await provider.get(c.id).catch(() => null);
-            if (now?.stopped) return stoppedError(now);
+            const now = await provider.get(id).catch(() => null);
+            if (now?.stopped && now.id === id && now.owner === user.id) return stoppedError(now);
             throw e;
           }
         }

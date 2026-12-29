@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import type {
   ActionResult, CuaDriverLike, GetWindowStateInput, ToolResult, WindowInfo, WindowStateOutput,
 } from '@trycua/cua-driver';
+import { markDesktopDispatch } from '../device/dispatch.js';
 import { ApiError, unsupported } from '../errors.js';
 
 export type { WindowInfo, WindowStateOutput } from '@trycua/cua-driver';
@@ -24,6 +25,7 @@ export interface CuaCapture {
 }
 export interface CuaPermissions { accessibility: boolean; screenRecording: boolean }
 export type CuaButton = 'left' | 'right' | 'middle';
+export type DispatchGuard = () => Promise<void>;
 export type CuaWindowOptions = Pick<GetWindowStateInput, 'maxElements' | 'maxDepth'>;
 
 /** All coordinates crossing this boundary are macOS logical points, except image sizes. */
@@ -35,9 +37,11 @@ export interface CuaClient {
   capture(): Promise<CuaCapture>;
   windows(): Promise<WindowInfo[]>;
   cursor(): Promise<{ x: number; y: number }>;
-  click(x: number, y: number, button?: CuaButton, count?: number): Promise<void>;
-  move(x: number, y: number): Promise<void>;
-  scroll(x: number, y: number, dx: number, dy: number): Promise<void>;
+  // Pointer operations await coordinate conversion or a prior scroll axis.
+  // Verify the calling desktop's pinned login again at each native dispatch.
+  click(x: number, y: number, button: CuaButton, count: number, guard: DispatchGuard): Promise<void>;
+  move(x: number, y: number, guard: DispatchGuard): Promise<void>;
+  scroll(x: number, y: number, dx: number, dy: number, guard: DispatchGuard): Promise<void>;
   type(text: string): Promise<void>;
   press(key: string, modifiers?: string[]): Promise<void>;
   hotkey(keys: string[]): Promise<void>;
@@ -293,25 +297,29 @@ export class SdkCuaClient implements CuaClient {
     return { x: x * screen.scale, y: y * screen.scale };
   }
 
-  async click(x: number, y: number, button: CuaButton = 'left', count = 1): Promise<void> {
+  async click(x: number, y: number, button: CuaButton, count: number, guard: DispatchGuard): Promise<void> {
     const point = await this.pixels(x, y);
+    await guard();
     await this.invoke('input', async (driver, sdk) => {
-      const result = await driver.click({
+      const input = {
         target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }),
         position: new sdk.ClickPosition.Coordinates(point),
         deliveryMode: sdk.InputDeliveryMode.Foreground,
         button: { left: sdk.ClickButton.Left, right: sdk.ClickButton.Right, middle: sdk.ClickButton.Middle }[button], count,
-      });
+      };
+      markDesktopDispatch();
+      const result = await driver.click(input);
       if (result.error) throw cuaError({ errorCode: result.error.code, message: result.summary ?? result.error.hint ?? 'Click refused' }, 'input');
     });
   }
 
-  async move(x: number, y: number): Promise<void> {
+  async move(x: number, y: number, guard: DispatchGuard): Promise<void> {
     const point = await this.pixels(x, y);
+    await guard();
     await this.desktopTool('move_cursor', point);
   }
 
-  async scroll(x: number, y: number, dx: number, dy: number): Promise<void> {
+  async scroll(x: number, y: number, dx: number, dy: number, guard: DispatchGuard): Promise<void> {
     if (![dx, dy].every(value => Number.isFinite(value) && Math.abs(value) <= 50)) {
       throw new ApiError('invalid_request', 'Native macOS scroll supports at most 50 lines per axis per request', { feature: 'input' });
     }
@@ -320,6 +328,7 @@ export class SdkCuaClient implements CuaClient {
       if (value === 0) continue;
       // The native tool accepts whole wheel notches, with one as its minimum.
       const amount = Math.ceil(Math.abs(value));
+      await guard();
       await this.desktopTool('scroll', { ...point, direction: value < 0 ? negative : positive, by: 'line', amount });
     }
   }
@@ -328,25 +337,33 @@ export class SdkCuaClient implements CuaClient {
     await this.invoke('input', async driver => {
       // Typed move/scroll inputs currently omit delivery_mode; the verified
       // generic SDK contract lets this foreground-only pilot state it explicitly.
-      checked(await driver.callTool(name, JSON.stringify({ ...args, scope: 'desktop', delivery_mode: 'foreground' })), 'input');
+      const input = JSON.stringify({ ...args, scope: 'desktop', delivery_mode: 'foreground' });
+      markDesktopDispatch();
+      checked(await driver.callTool(name, input), 'input');
     });
   }
 
   async type(text: string): Promise<void> {
     await this.invoke('input', async (driver, sdk) => {
-      checked(await driver.typeText({ text, target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }) }), 'input');
+      const target = new sdk.ActionTarget.Desktop({ displayId: 'primary' });
+      markDesktopDispatch();
+      checked(await driver.typeText({ text, target }), 'input');
     });
   }
 
   async press(key: string, modifiers?: string[]): Promise<void> {
     await this.invoke('input', async (driver, sdk) => {
-      checked(await driver.pressKey({ key, modifiers, target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }) }), 'input');
+      const target = new sdk.ActionTarget.Desktop({ displayId: 'primary' });
+      markDesktopDispatch();
+      checked(await driver.pressKey({ key, modifiers, target }), 'input');
     });
   }
 
   async hotkey(keys: string[]): Promise<void> {
     await this.invoke('input', async (driver, sdk) => {
-      checked(await driver.hotkey({ keys, target: new sdk.ActionTarget.Desktop({ displayId: 'primary' }) }), 'input');
+      const target = new sdk.ActionTarget.Desktop({ displayId: 'primary' });
+      markDesktopDispatch();
+      checked(await driver.hotkey({ keys, target }), 'input');
     });
   }
 
@@ -359,7 +376,10 @@ export class SdkCuaClient implements CuaClient {
   }
 
   async clipboardWrite(text: string): Promise<void> {
-    await this.invoke('clipboard', async driver => { checked(await driver.clipboardWrite({ text }), 'clipboard'); });
+    await this.invoke('clipboard', async driver => {
+      markDesktopDispatch();
+      checked(await driver.clipboardWrite({ text }), 'clipboard');
+    });
   }
 
   async windowState(pid: number, windowId: bigint, options: CuaWindowOptions = {}): Promise<WindowStateOutput> {
@@ -376,18 +396,23 @@ export class SdkCuaClient implements CuaClient {
   }
 
   async pressElement(pid: number, windowId: bigint, token: string, snapshotId: string): Promise<ActionResult> {
-    if (this.snapshots.get(`${pid}:${windowId}`) !== snapshotId) {
+    const key = `${pid}:${windowId}`;
+    if (!snapshotId || this.snapshots.get(key) !== snapshotId) {
       throw new ApiError('stale_snapshot', 'Refresh the accessibility snapshot for this exact window before acting', { feature: 'a11y' });
     }
+    // A failed reply does not establish whether the click took effect.
+    this.snapshots.delete(key);
     // Tokens are bound to the native snapshot/window/session. Never synthesize a
     // coordinate fallback for a refused or stale accessibility token.
     return this.invoke('a11y', async (driver, sdk) => {
-      const result = await driver.click({
+      const input = {
         target: new sdk.ActionTarget.Window({ pid, windowId }),
         position: new sdk.ClickPosition.Element({ elementToken: token }),
         deliveryMode: sdk.InputDeliveryMode.Background,
         button: sdk.ClickButton.Left, count: 1,
-      });
+      };
+      markDesktopDispatch();
+      const result = await driver.click(input);
       if (result.error) throw cuaError({ errorCode: result.error.code, message: result.summary ?? result.error.hint ?? 'Accessibility press refused' }, 'a11y');
       return result;
     });

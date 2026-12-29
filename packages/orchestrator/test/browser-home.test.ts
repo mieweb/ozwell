@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { buildDeviceServer, type DeviceServerOptions } from '../src/device-server.ts';
+import { nebNpmPairingAvailable } from '../src/device-config.ts';
 
 const options: DeviceServerOptions = {
   browserSessionCookie: '__Host-oauth2_proxy',
@@ -12,7 +13,7 @@ const options: DeviceServerOptions = {
   token: 'test',
   databasePath: ':memory:',
   version: '0.0.0-dev.pair.g1f0ccfceaef5',
-  nebNpmPairingAvailable: true,
+  nebNpmPairingAvailable: nebNpmPairingAvailable({ ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE: 'true' }),
 };
 const cookie = '__Host-oauth2_proxy=session-ticket';
 const fetchSession = vi.fn<typeof fetch>();
@@ -261,8 +262,11 @@ describe('Orchestrator browser home', () => {
     expect((await app.inject(path + '/neb.tgz')).statusCode).toBe(404);
   });
 
-  it('uses the bundled CLI as the npm source when the public registry lacks pairing support', async () => {
-    const { app } = await server({ nebPackagePath: '/test/neb.tgz', nebNpmPairingAvailable: false });
+  it.each([undefined, '', 'false', 'yes'])('uses the bundled CLI unless registry pairing is enabled (setting %j)', async value => {
+    const { app } = await server({
+      nebPackagePath: '/test/neb.tgz',
+      nebNpmPairingAvailable: nebNpmPairingAvailable({ ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE: value }),
+    });
     fetchSession.mockImplementation(async () => Response.json({ user: 'owner' }));
     const page = await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie, origin: options.publicUrl! } });
     expect(page.body).toMatch(/npx &quot;https:\/\/orch[.]example\/pair\/[\w-]{43}\/neb[.]tgz&quot; /);

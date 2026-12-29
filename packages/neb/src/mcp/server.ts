@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { isInitializeRequest, isJSONRPCRequest } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { AppContext } from '../server.js';
 import { ApiError, toApiError } from '../errors.js';
@@ -12,9 +13,9 @@ import { filePath, withFiles } from '../fs/index.js';
 import { m } from '../metrics.js';
 import { traceIdsOf } from '../trace-context.js';
 import { tracer } from '../tracing.js';
-import { DESKTOP_TOOLS, requireDesktop, sessionInfo } from '../device/session-info.js';
+import { beginDesktopRead, DESKTOP_READS, DESKTOP_TOOLS, requireDesktop, sessionInfo } from '../device/session-info.js';
 import { hostname } from 'node:os';
-import { allowsTool } from '../neb/assets.js';
+import { allowsTool, requireAppLaunch } from '../neb/assets.js';
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 interface ToolResult { content: Content[]; isError?: boolean; [k: string]: unknown }
@@ -50,7 +51,24 @@ const Coord = {
 };
 const Mods = z.array(z.string()).optional().describe('Modifiers held during the action: ctrl, shift, alt, super');
 
-export function buildMcp(ctx: AppContext, principal: () => Principal, admittedByBroker = false): McpServer {
+interface SessionActivity {
+  active: number;
+  lastUsed: number;
+  onIdle?: () => void;
+}
+
+async function whileActive<T>(session: SessionActivity | undefined, work: () => Promise<T>): Promise<T> {
+  if (!session) return work();
+  session.active++;
+  try { return await work(); }
+  finally {
+    session.active--;
+    session.lastUsed = Date.now();
+    if (!session.active) session.onIdle?.();
+  }
+}
+
+export function buildMcp(ctx: AppContext, principal: () => Principal, admittedByBroker = false, activity?: SessionActivity): McpServer {
   const { desktop, config } = ctx;
   const mcp = new McpServer({ name: config.service === 'neb' ? 'nebuchadnezzar' : 'ozwell-computer', version: ctx.version }, {
     instructions:
@@ -63,7 +81,8 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
   const register = mcp.registerTool.bind(mcp) as (...a: any[]) => unknown;
   (mcp as any).registerTool = (name: string, definition: unknown, cb: (...a: any[]) => Promise<ToolResult>) => {
     if (!allowsTool(config, name)) return;
-    return register(name, definition, async (...a: any[]) => {
+    // A disconnected HTTP response can finish before the tool itself does.
+    return register(name, definition, (...a: any[]) => whileActive(activity, async () => {
       const p = principal();
       // The callback's last argument is the request context (params._meta, HTTP headers).
       const extra = a.at(-1) as { _meta?: unknown; requestInfo?: { headers?: Record<string, unknown> } } | undefined;
@@ -77,7 +96,17 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
           ctx.emergency?.assertSafe();
           if (!allowsTool(config, name)) throw new ApiError('permission_denied', 'The device owner has not shared this tool');
           if (!DESKTOP_TOOLS.has(name)) return cb(...a);
-          const run = async () => { await requireDesktop(ctx); return cb(...a); };
+          const run = async () => {
+            ctx.emergency?.assertSafe();
+            if (!DESKTOP_READS.has(name)) {
+              await requireDesktop(ctx);
+              return cb(...a);
+            }
+            const verify = await beginDesktopRead(ctx);
+            const result = await cb(...a);
+            if (verify) await verify();
+            return result;
+          };
           return !admittedByBroker && ctx.broker ? ctx.broker.withLocalControl(run) : run();
         });
         // Only the error's reason: its message can quote tool arguments (a path, a command).
@@ -86,7 +115,7 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
       }, { traceparent: meta?.traceparent ?? extra?.requestInfo?.headers?.traceparent });
       m.mcpToolCalls.inc({ tool: name, outcome: r.isError ? 'error' : 'ok' });
       return r;
-    });
+    }));
   };
 
   mcp.registerTool('get_session', {
@@ -159,7 +188,7 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
     description: 'Launch a GUI application on the desktop (e.g. "xterm", "firefox-esr").',
     inputSchema: { command: z.string(), args: z.array(z.string()).optional() },
   }, async (a) => wrap(async () => {
-    if (!config.exec) throw new ApiError('permission_denied', 'launching apps is disabled');
+    requireAppLaunch(config);
     const r = await desktop.launchApp(a.command, a.args);
     await new Promise((res) => setTimeout(res, 500));
     return text(r);
@@ -168,7 +197,7 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
   const a11y = () => { if (!ctx.a11y) throw new ApiError('feature_unsupported', 'accessibility disabled', { feature: 'a11y' }); return ctx.a11y; };
   mcp.registerTool('get_ui_tree', {
     description: 'Accessibility tree (flat, pre-order) for a window or the whole desktop. Includes nonempty accessible descriptions (useful for icon controls). Use element_id + snapshot_id with ui_action.',
-    inputSchema: { window: z.string().optional(), max_depth: z.number().int().optional(), max_nodes: z.number().int().max(5000).optional() },
+    inputSchema: { window: z.string().optional(), max_depth: z.number().int().min(0).optional(), max_nodes: z.number().int().min(1).max(5000).optional() },
   }, async (a) => wrap(async () => {
     const t = await a11y().tree({ window: a.window, max_depth: a.max_depth, max_nodes: a.max_nodes ?? 800 });
     return text({ ...t, nodes: t.nodes.map(({ description, app: _a, ...n }) => ({ ...n, ...(description ? { description } : {}) })) });
@@ -184,7 +213,7 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
       description_contains: z.string().optional().describe('Case-insensitive substring of the accessible description, useful for icon controls'),
       value_contains: z.string().optional().describe('Case-insensitive substring of the value'),
       states: z.array(z.string()).optional().describe('States that must all be present'),
-      window: z.string().optional(), max_results: z.number().int().max(200).optional(),
+      window: z.string().optional(), max_results: z.number().int().min(1).max(200).optional(),
     },
   }, async (a) => wrap(async () => text(await a11y().find(a))));
   mcp.registerTool('ui_action', {
@@ -214,7 +243,8 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
     }));
     mcp.registerTool('command_output', {
       description: 'Wait for a command started by run_command (by job_id) and return its state and output. ' +
-        'Pass stdout_offset/stderr_offset from the previous result to get only new output. cancel=true kills it.',
+        'Pass stdout_offset/stderr_offset from the previous result to get only new output. ' +
+        'Use cancel=true to request termination and check the returned state. Legacy Linux shell jobs cannot be cancelled.',
       inputSchema: {
         job_id: z.string(),
         wait_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe(`Default ${DEFAULT_WAIT_MS}`),
@@ -246,69 +276,127 @@ export function buildMcp(ctx: AppContext, principal: () => Principal, admittedBy
 }
 
 const SESSION_IDLE_MS = 30 * 60_000;
+const MAX_HTTP_SESSIONS = 32;
+
+interface HttpSession {
+  id: string;
+  transport: StreamableHTTPServerTransport;
+  mcp: McpServer;
+  principal: Principal;
+  activity: SessionActivity;
+  closed: boolean;
+}
 
 export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
-  const sessions = new Map<string, { transport: StreamableHTTPServerTransport; principal: Principal; lastUsed: number }>();
-  const drop = (id: string) => {
-    const e = sessions.get(id);
-    if (!e) return;
-    sessions.delete(id);
-    m.mcpSessions.dec();
-    ctx.desktop.presence.leaveByKey(`mcp:${id}`);
-    ctx.log.info({ session: id, agent: e.principal.name }, ctx.config.service === 'neb' ? 'Dream is gone from me — agent disconnected.' : 'MCP client disconnected');
-    void e.transport.close().catch(() => undefined);
+  const sessions = new Map<string, HttpSession>();
+  let closing = false;
+  const retire = (entry: HttpSession) => {
+    if (entry.closed) return;
+    entry.closed = true;
+    // A tool can still publish presence after its transport closes. Keep the
+    // reservation until that work settles and remove its presence last.
+    const release = () => {
+      sessions.delete(entry.id);
+      if (!entry.principal.id) return;
+      m.mcpSessions.dec();
+      ctx.desktop.presence.leaveByKey(entry.principal.id);
+      ctx.log.info({ session: entry.id, agent: entry.principal.name }, ctx.config.service === 'neb' ? 'Dream is gone from me — agent disconnected.' : 'MCP client disconnected');
+    };
+    if (entry.activity.active) entry.activity.onIdle = release;
+    else release();
   };
-  // Reap sessions whose client vanished without DELETE.
-  const reaper = setInterval(() => {
+  const drop = async (entry: HttpSession) => {
+    if (entry.closed) return;
+    retire(entry);
+    await entry.transport.close().catch(() => undefined);
+  };
+  const reap = () => {
     const now = Date.now();
-    for (const [id, e] of sessions) if (now - e.lastUsed > SESSION_IDLE_MS) drop(id);
-  }, 60_000);
+    for (const entry of sessions.values()) {
+      if (!entry.activity.active && now - entry.activity.lastUsed >= SESSION_IDLE_MS) void drop(entry);
+    }
+  };
+  const reaper = setInterval(reap, 60_000);
   reaper.unref();
 
-  const handler = async (req: any, reply: any) => {
-    const sid = req.headers['mcp-session-id'] as string | undefined;
-    let entry = sid ? sessions.get(sid) : undefined;
-    if (!entry) {
-      if (sid) {
-        return reply.code(404).send({ jsonrpc: '2.0', error: { code: -32001, message: 'unknown MCP session' }, id: null });
-      }
-      if (req.method !== 'POST') {
-        return reply.code(400).send({ jsonrpc: '2.0', error: { code: -32000, message: 'missing mcp-session-id' }, id: null });
-      }
-      const principal: Principal = { kind: 'agent', name: 'agent' };
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => randomUUID(),
-        onsessioninitialized: (id: string) => {
-          principal.id = `mcp:${id}`;
-          sessions.set(id, { transport, principal, lastUsed: Date.now() });
-          m.mcpSessions.inc();
-        },
-      } as any);
-      const mcp = buildMcp(ctx, () => principal);
-      mcp.server.oninitialized = () => {
-        const ci = mcp.server.getClientVersion();
-        principal.name = ci?.name ? String(ci.name).slice(0, 64) : 'agent';
-        ctx.log.info({ session: principal.id, agent: principal.name, host: hostname() }, ctx.config.service === 'neb' ? `Signal acquired… dropping you at ${hostname()}… jack in.` : 'MCP client connected');
-        if (principal.id) ctx.desktop.presence.join({ name: principal.name, kind: 'agent', key: principal.id });
-      };
-      transport.onclose = () => {
-        const id = transport.sessionId;
-        if (id && sessions.has(id)) drop(id);
-      };
-      await mcp.connect(transport);
-      entry = { transport, principal, lastUsed: Date.now() };
+  const reserve = (): HttpSession => {
+    const id = randomUUID();
+    const principal: Principal = { kind: 'agent', name: 'agent' };
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: () => id,
+      onsessioninitialized: () => {
+        if (entry.closed) throw new Error('MCP session closed during initialization');
+        principal.id = `mcp:${id}`;
+        m.mcpSessions.inc();
+      },
+    });
+    const activity = { active: 0, lastUsed: Date.now() };
+    const mcp = buildMcp(ctx, () => principal, false, activity);
+    const entry: HttpSession = { id, transport, mcp, principal, activity, closed: false };
+    mcp.server.oninitialized = () => {
+      if (!principal.id || entry.closed) return;
+      const ci = mcp.server.getClientVersion();
+      principal.name = ci?.name ? String(ci.name).slice(0, 64) : 'agent';
+      ctx.log.info({ session: principal.id, agent: principal.name, host: hostname() }, ctx.config.service === 'neb' ? `Signal acquired… dropping you at ${hostname()}… jack in.` : 'MCP client connected');
+      ctx.desktop.presence.join({ name: principal.name, kind: 'agent', key: principal.id });
+    };
+    // The SDK closes the transport on a valid DELETE, but leaves it open on errors.
+    mcp.server.onclose = () => retire(entry);
+    // Reserve before the first await, including the entire connect/initialize handshake.
+    sessions.set(id, entry);
+    return entry;
+  };
+
+  const handler = async (req: FastifyRequest, reply: FastifyReply) => {
+    const error = (status: number, code: number, message: string) =>
+      reply.code(status).send({ jsonrpc: '2.0', error: { code, message }, id: null });
+    if (closing) return error(503, -32000, 'MCP server is shutting down');
+    const sid = req.headers['mcp-session-id'];
+    let entry: HttpSession;
+    if (sid !== undefined) {
+      const current = typeof sid === 'string' && sessions.get(sid);
+      if (!current || current.closed || !current.principal.id) return error(404, -32001, 'unknown MCP session');
+      entry = current;
+    } else {
+      if (req.method !== 'POST') return error(400, -32000, 'missing mcp-session-id');
+      // A notification without a request ID cannot receive a usable session.
+      const message = Array.isArray(req.body) && req.body.length === 1 ? req.body[0] : req.body;
+      if (!isJSONRPCRequest(message) || !isInitializeRequest(message))
+        return error(400, -32600, 'expected an MCP initialize request');
+      if (sessions.size >= MAX_HTTP_SESSIONS) reap();
+      if (sessions.size >= MAX_HTTP_SESSIONS) return error(429, -32000, 'MCP session limit reached');
+      entry = reserve();
+      reply.raw.once('close', () => { if (!reply.raw.writableFinished) void drop(entry); });
     }
-    entry.lastUsed = Date.now();
-    reply.hijack();
-    await entry.transport.handleRequest(req.raw, reply.raw, req.body);
-    if (req.method === 'DELETE' && sid) drop(sid);
+
+    const handle = async () => {
+      if (sid === undefined) {
+        await entry.mcp.connect(entry.transport);
+        if (entry.closed || reply.raw.destroyed || req.raw.socket?.destroyed) return;
+      }
+      reply.hijack();
+      await entry.transport.handleRequest(req.raw, reply.raw, req.body);
+    };
+    // The SDK's standalone notification stream can stay open for hours while idle.
+    if (req.method === 'GET') {
+      entry.activity.lastUsed = Date.now();
+      return handle();
+    }
+    let delivered = false;
+    try {
+      await whileActive(entry.activity, handle);
+      delivered = reply.raw.statusCode === 200 && reply.raw.writableEnded;
+    } finally {
+      if (sid === undefined && (!entry.principal.id || !delivered)) await drop(entry);
+    }
   };
 
   app.post('/mcp', { schema: { hide: true } }, handler);
   app.get('/mcp', { schema: { hide: true } }, handler);
   app.delete('/mcp', { schema: { hide: true } }, handler);
-  app.addHook('onClose', async () => {
+  app.addHook('preClose', async () => {
+    closing = true;
     clearInterval(reaper);
-    for (const id of [...sessions.keys()]) drop(id);
+    await Promise.all([...sessions.values()].map(drop));
   });
 }

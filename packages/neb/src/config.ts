@@ -301,8 +301,9 @@ Usage: neb configure [--sharing-file path] [--fs-root path]
 Full command: nebuchadnezzar. ozwell-computer is the separate X11 virtual desktop service.
 
 Setup opens a checkbox menu with all assets checked on a fresh installation.
-Saved selections are preserved. Unattended setup uses --share. Restart Neb after
-changing its sharing file. Shell is unrestricted execution as this OS account;
+Unattended startup requires a saved policy, including in local-only mode.
+Run neb configure --share first and restart Neb after changing the policy.
+Shell is unrestricted execution as this OS account;
 asset selection controls tool exposure, not an operating-system sandbox.
 
   --sharing-file <path>   NEB_SHARING_FILE (~/.config/nebuchadnezzar/sharing.json)

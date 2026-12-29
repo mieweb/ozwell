@@ -4,16 +4,16 @@ import type { Bounds, WindowInfo } from './x11/windows.js';
 
 export type Space = 'screen' | 'window' | 'screenshot' | 'normalized';
 
-type WindowObservation = Pick<WindowInfo, 'epoch' | 'pid' | 'bounds'>;
+type WindowObservation = Pick<WindowInfo, 'id' | 'epoch' | 'pid' | 'bounds'>;
 export type ScreenshotWindow = WindowObservation & { wid: number };
 
-/** Keep the backend's internal handle (not necessarily the numeric OS id). */
-export function screenshotWindow(wid: number, { epoch, pid, bounds }: WindowObservation): ScreenshotWindow {
-  return { wid, epoch, pid, bounds: { ...bounds } };
+/** Keep the public window id separate from the backend's numeric lookup handle. */
+export function screenshotWindow(wid: number, { id, epoch, pid, bounds }: WindowObservation): ScreenshotWindow {
+  return { wid, id, epoch, pid, bounds: { ...bounds } };
 }
 
 export function checkScreenshotWindow(captured: ScreenshotWindow, current: WindowObservation) {
-  if (captured.epoch !== current.epoch || captured.pid !== current.pid || !sameBounds(captured.bounds, current.bounds))
+  if (captured.id !== current.id || captured.epoch !== current.epoch || captured.pid !== current.pid || !sameBounds(captured.bounds, current.bounds))
     throw new ApiError('stale_geometry', 'the window was replaced, moved or resized; take a new screenshot');
 }
 
@@ -34,6 +34,8 @@ export interface ScreenshotEntry {
 export class ScreenshotRegistry {
   private map = new Map<string, ScreenshotEntry>();
   constructor(private max = 64, private ttlMs = 120_000) {}
+
+  clear() { this.map.clear(); }
 
   add(e: Omit<ScreenshotEntry, 'id' | 'createdAt'>, now = Date.now()): ScreenshotEntry {
     const entry: ScreenshotEntry = { ...e, id: ulid(now), createdAt: now };
@@ -60,6 +62,7 @@ export interface ResolveContext {
   root: { width: number; height: number };
   geometryEpoch: number;
   registry: ScreenshotRegistry;
+  coordinateUnit?: 'pixel' | 'point';
   windowBounds?: (wid: number) => Promise<Bounds>;
   windowInfo?: (wid: number) => Promise<WindowObservation>;
 }
@@ -74,7 +77,7 @@ export interface PointInput {
 
 const sameBounds = (a: Bounds, b: Bounds) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
-/** Resolve a point in any coordinate space to integer root coordinates. */
+/** Resolve to root coordinates, keeping fractional logical points on scaled displays. */
 export async function resolvePoint(p: PointInput, ctx: ResolveContext): Promise<{ x: number; y: number }> {
   const space = p.space ?? (p.screenshot_id ? 'screenshot' : 'screen');
   let x: number, y: number;
@@ -113,7 +116,9 @@ export async function resolvePoint(p: PointInput, ctx: ResolveContext): Promise<
     default:
       throw new ApiError('invalid_request', `unknown coordinate space: ${space as string}`);
   }
-  x = Math.round(x); y = Math.round(y);
+  if (ctx.coordinateUnit !== 'point') {
+    x = Math.round(x); y = Math.round(y);
+  }
   if (x < 0 || y < 0 || x >= ctx.root.width || y >= ctx.root.height)
     throw new ApiError('invalid_request', `point (${x},${y}) is outside the screen ${ctx.root.width}x${ctx.root.height}`);
   return { x, y };

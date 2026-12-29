@@ -74,12 +74,14 @@ export class Desktop implements DesktopBackend {
   readonly registry = new ScreenshotRegistry();
   private ctlCache: Controllers | null = null;
 
-  constructor(displayName: string, readonly log: Logger, private readonly checkInput?: () => Promise<void>) {
+  constructor(displayName: string, readonly log: Logger, private readonly checkSession?: () => Promise<void>) {
     this.x = new XManager(displayName, log);
     this.presence = new Presence(this.bus);
     this.x.on('session', (s: XSession) => { m.xConnected.set(1); this.attach(s); });
     this.x.on('down', () => {
       m.xConnected.set(0);
+      // A replacement XSession can have the same size and geometry epoch.
+      this.registry.clear();
       this.ctlCache?.windows.dispose();
       this.ctlCache?.clipboard.dispose();
       this.ctlCache = null;
@@ -129,9 +131,9 @@ export class Desktop implements DesktopBackend {
   private attach(s: XSession) {
     const ctl: Controllers = {
       s,
-      input: new InputController(s, this.checkInput),
-      windows: new WindowManager(s),
-      clipboard: new Clipboard(s),
+      input: new InputController(s, this.checkSession),
+      windows: new WindowManager(s, this.checkSession),
+      clipboard: new Clipboard(s, this.checkSession),
     };
     ctl.windows.on('created', (d) => this.bus.publish('window.created', d));
     ctl.windows.on('destroyed', (d) => this.bus.publish('window.destroyed', d));
@@ -170,7 +172,9 @@ export class Desktop implements DesktopBackend {
   }
 
   private async takeScreenshot(o: ScreenshotOptions): Promise<ScreenshotResult> {
+    if (this.checkSession) await this.checkSession();
     const { s, windows } = this.ctl();
+    const epoch = s.geometryEpoch;
     const format = o.format ?? 'png';
     let region: Rect = o.region ?? { x: 0, y: 0, w: s.width, h: s.height };
     let window: ScreenshotWindow | undefined;
@@ -180,7 +184,6 @@ export class Desktop implements DesktopBackend {
       const b = window.bounds;
       region = { x: b.x, y: b.y, w: b.width, h: b.height };
     }
-    const epoch = s.geometryEpoch;
     let frame;
     try {
       frame = await withSpan('screenshot.capture', { 'screenshot.region.width': region.w, 'screenshot.region.height': region.h }, () => captureRect(s, region));
@@ -202,6 +205,11 @@ export class Desktop implements DesktopBackend {
         async (span) => { const r = await encodeFrame(frame, format, { quality: o.quality, width: fit.width, height: fit.height }); span?.set({ 'screenshot.bytes': r.data.length }); return r; }),
       o.ocr ? withSpan('screenshot.ocr', undefined, () => ocr(frame)) : undefined,
     ]);
+    // OCR and image encoding can outlive an unlocked session. Publish neither
+    // the bytes nor a reusable handle until the physical desktop is verified.
+    if (this.checkSession) await this.checkSession();
+    if (this.x.require() !== s || s.geometryEpoch !== epoch)
+      throw new ApiError('stale_geometry', 'X11 display changed during capture; take a new screenshot');
     const entry = this.registry.add({
       origin: { x: frame.x, y: frame.y },
       scale: fit.scale,
@@ -410,17 +418,10 @@ export class Desktop implements DesktopBackend {
   }
 
   private async paste(ctl: Controllers, text: string) {
-    const prev = await ctl.clipboard.read().catch(() => null);
-    if (this.checkInput) await this.checkInput();
-    await ctl.clipboard.write({ text });
-    try {
+    await ctl.clipboard.withTemporaryText(text, async () => {
       await sleep(30);
       await ctl.input.tap(this.keysym('v'), { modifiers: ['ctrl'] });
       await sleep(200);
-    } finally {
-      if (prev && (prev.text !== undefined || prev.image_png_base64)) {
-        await ctl.clipboard.write({ text: prev.text, image_png_base64: prev.image_png_base64 });
-      }
-    }
+    });
   }
 }

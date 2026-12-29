@@ -40,11 +40,11 @@ export const ok = record('The operation succeeded', { ok: prop('boolean', 'Alway
 
 export const point = record('A point', { x: prop('number', 'X coordinate'), y: prop('number', 'Y coordinate') });
 
-export const bounds = record('Rectangle in root-window (screen) pixels', {
-  x: prop('integer', 'Left edge'),
-  y: prop('integer', 'Top edge'),
-  width: prop('integer', 'Width in pixels'),
-  height: prop('integer', 'Height in pixels'),
+export const bounds = record('Rectangle in screen coordinates (logical points on macOS)', {
+  x: prop('number', 'Left edge'),
+  y: prop('number', 'Top edge'),
+  width: prop('number', 'Width in screen coordinates'),
+  height: prop('number', 'Height in screen coordinates'),
 });
 
 export const windowRef = 'Window id: hex (0x1a00003, as returned by the windows API) or decimal';

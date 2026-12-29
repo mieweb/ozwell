@@ -21,17 +21,27 @@ function parseEnvFile(file: string | URL): Record<string, string> {
   return parseEnv(readFileSync(file, 'utf8')) as Record<string, string>;
 }
 
-/** Remove `--operator <name>` / `--operator=<name>` (accepted anywhere) from argv. */
+/** Extract one global operator flag anywhere before the option terminator. */
 export function takeOperator(argv: string[]): { argv: string[]; operator?: string } {
   const rest: string[] = [];
   let operator: string | undefined;
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--operator') operator = argv[++i];
-    else if (a.startsWith('--operator=')) operator = a.slice('--operator='.length);
-    else rest.push(a);
+    const arg = argv[i];
+    if (arg === '--') {
+      rest.push(...argv.slice(i));
+      break;
+    }
+    const separate = arg === '--operator';
+    if (!separate && !arg.startsWith('--operator=')) {
+      rest.push(arg);
+      continue;
+    }
+    if (operator !== undefined) throw new Error('--operator may only be specified once');
+    const value = separate ? argv[++i] : arg.slice('--operator='.length);
+    if (!value?.trim() || (separate && value.startsWith('-'))) throw new Error('--operator requires a non-empty name');
+    operator = value;
   }
-  return { argv: rest, operator: operator || undefined };
+  return { argv: rest, operator };
 }
 
 /** Who ran the command, for the audit log: --operator, OZWELL_ADMIN_OPERATOR, the sudo

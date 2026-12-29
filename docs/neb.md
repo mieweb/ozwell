@@ -21,12 +21,13 @@ the [orchestrator guide](orchestrator.md).
    | Download | How to run it |
    | --- | --- |
    | Windows · `ozwell-neb-windows-x64.exe` or `ozwell-neb-windows-arm64.exe` | Double-click the downloaded file. |
-   | macOS · `ozwell-neb-macos.dmg` | Drag **Ozwell Control** from the disk image to **Applications**. Open the installed copy and keep the disk mounted until pairing finishes. See [Mac setup](#macos). |
+   | macOS · `ozwell-neb-macos.dmg` | Drag **Ozwell Control** from the disk image to **Applications**. Open the installed copy and keep the disk mounted until pairing finishes. For older **Connect Neb** downloads, run the app from the disk image. See [Mac setup](#macos). |
    | Linux · `ozwell-neb-linux-x64.sh` or `ozwell-neb-linux-arm64.sh` | Open a terminal in the download folder and run `sh ./` followed by the downloaded filename (for example, `sh ./ozwell-neb-linux-x64.sh`). |
 
    The Windows launcher is currently unsigned. Windows SmartScreen or an organization’s application policy may flag or block it.
 
-   If you already use Node.js 24+ and npm, the dashboard also offers curl and npx commands.
+   If you already use Node.js 24+ and npm, you can use the curl or npx commands
+   [enabled by your Orchestrator](orchestrator.md#enroll-and-connect-a-device).
 
 3. Keep Neb running and click **OK** in the browser to see the device list. **Online** means the device has connected. If the link expires before you finish, click **Add device** again.
 
@@ -35,13 +36,16 @@ the [orchestrator guide](orchestrator.md).
 The npm command takes the entire pairing URL, including its key. Use a CLI release that includes the matching scoped Neb runtime.
 
 ```sh
-npx ozwell neb 'https://orchestrator.example.com/pair/<one-time-key>'
+npx ozwell neb "https://orchestrator.example.com/pair/<one-time-key>"
 ```
 
-On subsequent starts, run `npx ozwell neb --orchestrator 'https://orchestrator.example.com'` with a compatible CLI. Neb reconnects using the identity saved for your OS user.
+On subsequent starts, run `npx ozwell neb --orchestrator "https://orchestrator.example.com"` with a compatible CLI. Neb reconnects using the identity saved for your OS user.
 
-For local-only use, run `npx ozwell neb --local-only`. To change the saved sharing selection,
-run `npx ozwell neb configure`. These commands also work in PowerShell.
+For local-only use, run `npx ozwell neb --local-only`. Neb skips the outbound channel
+and still locks the same state file and checks for unfinished desktop work.
+If a previous operation has an unknown outcome, [reconcile it locally](orchestrator.md#revoke-disconnect-and-reconcile-uncertain-work)
+before using the desktop again. To change the saved sharing selection, run
+`npx ozwell neb configure`. These commands also work in PowerShell.
 See the platform sections below for desktop permissions and prerequisites.
 
 ## Setup and owner policy
@@ -72,9 +76,9 @@ saved selection exactly, including a subset or `none`; it does not add assets.
 The Files label shows its root. `neb configure --fs-root "$HOME/Shared"` opens
 the checklist with that root to use on save.
 
-First interactive startup also opens setup if no policy file exists. Without a
-saved policy, unattended startup uses all three assets ON. For unattended setup,
-provide an explicit selection instead of opening the checklist:
+First interactive startup opens the checklist when no policy exists. Without
+a terminal, Neb refuses to start until you save a policy, including when using
+`--local-only`. Run one of these commands as the account that will run Neb.
 
 ```bash
 neb configure --share shell
@@ -83,7 +87,7 @@ neb configure --share desktop,shell,files
 neb configure --share none
 ```
 
-These are alternative selections: each explicit `--share` replaces the asset
+Each explicit `--share` replaces the asset
 set. Quote comma-separated values in PowerShell, for example
 `--share 'desktop,shell,files'`, so the shim forwards one value.
 
@@ -103,6 +107,14 @@ After upgrading or changing the shared directory, issue new signed file URLs.
 An enabled shell has the account's authority and can access other files or applications beyond the file
 and desktop APIs. It can also launch programs independently of the native
 app-launch/open routes, which are unsupported on macOS and Windows.
+On X11, `launch_app`, `/api/v1/apps/launch` and `/api/v1/open` start
+processes and require both desktop and shell sharing. Sharing desktop and
+files alone leaves these operations disabled.
+
+Read live output continuously from `POST /api/v1/exec?stream=1` and
+`/api/v1/pty`. If the outgoing queue would exceed 1 MiB, Neb disconnects
+the slow reader and stops the command or terminal. For a command that needs
+to outlive the HTTP client, use `wait_ms` and poll the returned job ID.
 
 With desktop unshared, Neb does not import/start the native desktop SDK, connect
 to X11, probe the graphical session or capture the screen. Shell and file APIs
@@ -133,11 +145,23 @@ endpoint and token private: desktop input operates real applications with their
 existing access. Use a different port for each concurrently running daemon;
 listening ports are machine-wide.
 
+The HTTP `/mcp` endpoint allows 32 sessions per daemon, including connections
+still initializing. At capacity, new sessions receive HTTP 429. Send
+`DELETE /mcp` with the `Mcp-Session-Id` header when a client is done.
+Neb reclaims idle sessions after 30 minutes. An open notification stream
+alone does not keep a session active. A running tool retains its slot until
+it finishes, even if the client disconnects.
+
 Neb uses the `ozwell_neb_token` cookie and the virtual computer service uses
 `ozwell_computer_token`, so the two viewers can stay signed in on the same host.
 After upgrading Neb, reopen its startup access URL to sign in again. Browsers
 still send both cookies to every port on that hostname. Use separate hostnames
 or browser profiles to isolate credentials or to run multiple Neb viewers.
+
+Cookie-authenticated changes and WebSocket connections require a browser
+`Origin` matching the service's scheme, hostname and port. Reverse proxies
+must preserve the public `Host` and browser `Origin` and set `X-Forwarded-Proto`
+to the external scheme. API clients can send a Bearer token without an `Origin`.
 
 | State | Default path |
 |---|---|
@@ -146,6 +170,16 @@ or browser profiles to isolate credentials or to run multiple Neb viewers.
 | Connector identity | `device.json` beside the selected token file |
 | Command-job state | `jobs/` beside the selected token file |
 | EMP latch | `neb.emp` beside the selected token file |
+
+For automatic token generation, leave the token path absent. Neb refuses to
+write a secret into an existing empty file. If you supply your own token file,
+restrict read access to the daemon account.
+
+Keep connector state in a directory only the daemon account can modify.
+Neb writes new identities and lease ledgers to private files and atomically
+replaces the previous entries. This does not change an existing identity
+that Neb only reads. If others could read its private key, revoke the device
+and enroll again with a fresh identity.
 
 On Windows, `~` is the daemon account's home, normally `$env:USERPROFILE`.
 Separate users have separate home defaults. Simultaneous agents under one account
@@ -194,12 +228,14 @@ The availability fields describe exported APIs, not account isolation.
 Desktop calls fail closed when session evidence cannot establish availability;
 Neb does not unlock a screen, switch users or operate a login/secure desktop.
 
-The native input queue serializes individual operations, not a complete
-experiment. The reverse-channel broker reserves one daemon's desktop. Different
-connector state files create separate ledgers: daemons exposing the same OS
-session through different identities do not share a reservation. A remote lease
-excludes direct HTTP and MCP desktop operations on the same daemon. Host-wide arbitration and
-shared instrument leases require further work described in the
+The native input queue serializes individual operations. The broker reserves
+one daemon's desktop. While a remote viewer or agent holds
+a lease, Neb blocks local HTTP and MCP desktop commands on that daemon.
+Unresolved desktop work also blocks access until
+[reconciliation](orchestrator.md#revoke-disconnect-and-reconcile-uncertain-work).
+Different connector state files create separate ledgers, so daemons exposing
+the same OS session through different identities do not share a reservation.
+Host-wide arbitration and shared instrument leases require further work described in the
 [orchestrator roadmap](../packages/orchestrator/plan.md). Establish one instrument
 authority before exposing one microscope through multiple sessions.
 
@@ -282,7 +318,21 @@ application. For this pilot, leave `CUA_DRIVER_EMBEDDED` unset; see the
 The user's Cua connection normally lives below `~/Library/Caches/cua-driver/`;
 do not share another account's socket or helper.
 
-The standalone runtime also enforces time limits on background shell jobs.
+For `POST /api/v1/exec`, pass an executable in `cmd` with literal arguments
+in `args`, or pass a complete command line in `cmd` with `shell: true`.
+Combining `shell: true` with nonempty `args` returns HTTP 400 before execution.
+Use `shell: false` to run an executable directly even when it takes no arguments.
+
+A detached worker enforces background job timeouts and handles cancellation
+even after the server restarts. Check the returned state after cancelling.
+If it is still `running`, poll again. A `lost` job has no confirmed outcome.
+On Linux and macOS, processes that leave the command's process group can
+survive cancellation.
+
+Older Linux jobs recorded only a shell wrapper PID. You can still read their
+output and exit status. Cancelling a running legacy job returns
+`feature_unsupported` because the wrapper PID cannot identify the command's
+process group. Wait for its original timeout or check the command locally.
 
 ### Run from a checkout
 
@@ -545,16 +595,29 @@ not a Wayland backend. Neb rejects `--spawn-xvfb`, disabled authentication and
 external VNC proxy configuration. Use `ozwell-computer` for the separate virtual
 desktop workflow. Run Neb under the OS user who owns the shared resources.
 
-For a shared actual desktop, Neb queries `loginctl show-session` for
-`XDG_SESSION_ID` (or `self`), active state, explicit unlocked state and the login
-timestamp. Missing or ambiguous evidence returns `unknown` and blocks desktop
-calls, including when Neb itself runs in a container. A container's X connection
-alone does not establish that the host desktop is unlocked. Linux hosts without
-usable logind session evidence need further integration before desktop control
-can be admitted. Shell/files-only policies avoid the X connection and graphical
-session probe.
+For a shared physical desktop, Neb uses [`loginctl`](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html)
+to list logins and find the unique `Type=x11` session for the configured local
+display. `--display` takes precedence over `NEB_DISPLAY`, then `DISPLAY`. Screen
+suffixes such as `:2.0` identify the same server as `:2`. Neb checks the login's
+numeric owner against its own UID, records the login timestamp and requires
+`Active=yes` and `LockedHint=no`. An unlocked SSH login cannot establish the
+state of the graphical desktop. Forwarded display names such as `localhost:10.0`,
+missing logind evidence and ambiguous matches return `unknown` and block desktop
+calls, including inside containers.
 
-Neb's `/` page uses the session-checked screenshot API on Linux too. Physical Neb disables long-lived VNC connections. For each desktop action the daemon checks the current OS session. Local HTTP, signed previews, and local MCP share the connector’s desktop lease authority. An explicitly shared shell runs as the provisioning user and retains that account’s OS permissions.
+[Ubuntu's GNOME session uses Wayland exclusively starting with Ubuntu 25.10](https://discourse.ubuntu.com/t/ubuntu-25-10-drops-support-for-gnome-on-xorg/62538).
+XWayland can set `DISPLAY` for X11 applications while logind reports
+`Type=wayland`. Neb requires a native X11 login with a matching `Display` for
+desktop control. Sharing only shell or files skips the graphical session probe
+and X connection.
+
+Neb's `/` page uses the session-checked screenshot API on Linux too. Physical
+Neb disables long-lived VNC connections. The daemon checks the OS session
+before desktop operations and verifies the same unlocked X11 login again
+before returning window, accessibility, clipboard or screenshot data over
+HTTP or MCP. Local HTTP, signed previews and local MCP share the connector’s
+desktop lease authority. An explicitly shared shell runs as the provisioning
+user and retains that account’s OS permissions.
 
 ## Verification status and known gaps
 
@@ -565,11 +628,13 @@ or building on macOS does not establish Windows runtime, PowerShell startup,
 signed Mac-helper permissions or application compatibility. Windows startup and
 packaging instructions still need execution on the intended Windows target.
 
-Known native correctness gaps remain: window screenshots are not yet bound to a
-window's lifetime identity, Windows JSON screenshot metadata can expose an
-internal surrogate window ID, and HTTP native bounds can truncate fractional
-coordinates. `screenshot_id` provides geometry mapping, not complete protection
-against a replaced window. Use IDs from current window enumeration, inspect
-fresh state and validate the intended target before input. These issues and
-further native readiness work are tracked in the
-[orchestrator roadmap](../packages/orchestrator/plan.md).
+Window screenshots retain the public window ID, the observed window generation,
+the owning process ID when available, and the bounds. Neb checks those values
+again before mapping screenshot coordinates. A window replaced between
+observations by the same process at the same bounds can still escape detection.
+Inspect fresh state before sending input. HTTP and MCP preserve fractional
+macOS logical points. Encoded image dimensions are whole pixels.
+
+On macOS and Windows, `/health` can refresh desktop readiness after unlock or
+helper recovery. Concurrent polls share the check and receive HTTP 503 if it
+exceeds three seconds. The check never retries an earlier input operation.

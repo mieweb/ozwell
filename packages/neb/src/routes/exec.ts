@@ -2,14 +2,15 @@ import { createWriteStream } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { join, posix } from 'node:path';
-import { pipeline } from 'node:stream/promises';
+import { finished, pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import { FsSafeError, type Root } from '@openclaw/fs-safe';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { ApiError } from '../errors.js';
+import { ApiError, toApiError } from '../errors.js';
 import type { AppContext } from '../server.js';
-import { runCommand, type ExecRequest } from '../process/exec.js';
+import { runCommand, validateCommandArgs, type ExecRequest } from '../process/exec.js';
 import { MAX_WAIT_MS, jobsFor, summarize, type JobOffsets, type JobView } from '../process/jobs.js';
 import { loadPty } from '../process/pty.js';
 import { filePath, parseRange, removeTreeByEntry, signedUrl, verifySignature, withFiles, type SignMethod } from '../fs/index.js';
@@ -19,6 +20,61 @@ import { eventStreams, openSse } from './sse.js';
 import { hasAsset } from '../neb/assets.js';
 
 const MAX_UPLOAD = 2 * 1024 * 1024 * 1024;
+const MAX_STREAM_BUFFER = 1 << 20;
+const RESULT_CHUNK = 64 * 1024;
+
+/** A completed POST body is normal. Only losing the response cancels the command. */
+export async function streamCommand(res: FastifyReply['raw'], body: ExecRequest, display?: string) {
+  const ac = new AbortController();
+  const closed = () => ac.signal.aborted || res.destroyed || res.closed || res.writableEnded;
+  const disconnected = () => { if (!res.writableFinished) ac.abort(); };
+  const drop = () => {
+    ac.abort();
+    if (!res.destroyed) res.destroy();
+  };
+  const waitForWriter = async (pending: Promise<unknown>) => {
+    const timeout = setTimeout(drop, 30_000).unref();
+    try { await pending; } finally { clearTimeout(timeout); }
+  };
+  const write = (data: string | Buffer) => {
+    if (closed()) return;
+    if (res.writableLength + Buffer.byteLength(data) > MAX_STREAM_BUFFER) return drop();
+    try { res.write(data); } catch { drop(); }
+  };
+  if (closed() || res.socket?.destroyed) return;
+  res.once('close', disconnected);
+  res.once('error', drop);
+  try {
+    res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
+    let terminal;
+    try {
+      const exit = await runCommand(body, display, chunk => {
+        if ('stream' in chunk && !closed()) write(JSON.stringify(chunk) + '\n');
+      }, ac.signal);
+      terminal = { exit };
+    } catch (error) {
+      terminal = toApiError(error).toBody();
+    }
+    if (closed()) return;
+    // The final result repeats the captured output and can exceed the queue
+    // budget even for a fast reader. Drain it in bounded pieces as one line.
+    const line = Buffer.from(JSON.stringify(terminal) + '\n');
+    for (let i = 0; i < line.length; i += RESULT_CHUNK) {
+      if (res.writableNeedDrain) await waitForWriter(once(res, 'drain', { signal: ac.signal }));
+      if (closed()) return;
+      write(line.subarray(i, i + RESULT_CHUNK));
+    }
+    if (!closed()) {
+      res.end();
+      await waitForWriter(finished(res, { cleanup: true, signal: ac.signal }));
+    }
+  } catch {
+    drop();
+  } finally {
+    res.off('close', disconnected);
+    res.off('error', drop);
+  }
+}
 
 function statEntry(path: string, st: Awaited<ReturnType<Root['stat']>>) {
   const type = st.isSymbolicLink ? 'symlink' : st.isDirectory ? 'directory' : st.isFile ? 'file' : 'other';
@@ -92,12 +148,12 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
         type: 'object', required: ['cmd'], additionalProperties: false,
         properties: {
           cmd: prop('string', 'Executable, or a shell command line when args is empty (/bin/sh on POSIX, PowerShell on Windows)', { minLength: 1 }),
-          args: prop('array', 'Arguments; when given, cmd runs directly without a shell', { items: { type: 'string' } }),
+          args: prop('array', 'Literal arguments for direct execution. A nonempty array is incompatible with shell=true.', { items: { type: 'string' } }),
           cwd: prop('string', 'Working directory'),
           env: prop('object', 'Extra environment variables', { additionalProperties: { type: 'string' } }),
           timeout_ms: prop('integer', 'Kill the process group after this long (default 60 s; 1 h for jobs)', { minimum: 1 }),
           stdin: prop('string', 'Text fed to standard input'),
-          shell: prop('boolean', 'Force or prevent using the platform shell (/bin/sh or PowerShell)'),
+          shell: prop('boolean', 'Use the platform shell (/bin/sh or PowerShell) for a complete command line, or false for direct execution. Omit args or pass [] with shell=true.'),
           wait_ms: prop('integer', `Run as a background job and wait up to this long for it (max ${MAX_WAIT_MS})`, { minimum: 0, maximum: MAX_WAIT_MS }),
         },
       },
@@ -115,26 +171,19 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     },
   }, async (req, reply) => {
     const body = req.body as ExecRequest & { wait_ms?: number };
+    // Reject ambiguous input before hijacking the response for a 200 stream.
+    validateCommandArgs(body);
     const stream = ['1', 'true'].includes((req.query as any).stream);
     if (body.wait_ms !== undefined && !stream) {
       // Wait, then hand off: 200 with the result if it finished, else 202 with a job to poll.
-      const shell = body.shell ?? !body.args?.length;
-      const id = await jobs.start({ command: body.cmd, args: shell ? undefined : body.args ?? [], shell, cwd: body.cwd, env: body.env, timeout_ms: body.timeout_ms, stdin: body.stdin });
+      const id = await jobs.start({ command: body.cmd, args: body.args, shell: body.shell, cwd: body.cwd, env: body.env, timeout_ms: body.timeout_ms, stdin: body.stdin });
       const v = await jobs.wait(id, body.wait_ms);
       return reply.code(v.state === 'running' ? 202 : 200).send(v);
     }
     if (!stream) return runCommand(body, display);
     reply.hijack();
-    reply.raw.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
-    const ac = new AbortController();
-    req.raw.on('close', () => { if (!reply.raw.writableEnded) ac.abort(); });
-    try {
-      await runCommand(body, display, (c) => reply.raw.write(JSON.stringify(c) + '\n'), ac.signal);
-    } catch (e) {
-      const err = e instanceof ApiError ? e : new ApiError('internal', (e as Error).message);
-      reply.raw.write(JSON.stringify(err.toBody()) + '\n');
-    }
-    reply.raw.end();
+    if (req.raw.socket?.destroyed) return;
+    await streamCommand(reply.raw, body, display);
   });
 
   app.get('/api/v1/exec/jobs', {
@@ -259,13 +308,15 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     preHandler: gate,
     schema: {
       tags: ['exec'], summary: 'Cancel a background command', params: jobParams,
-      description: 'Kills the job\'s process group if it is running, then returns its view (waiting up to 2 s for it to end).',
+      description: 'Requests termination of the running process group and waits up to 2 s for confirmation. ' +
+        'Check the returned state. Legacy Linux shell jobs do not support cancellation.',
       response: { 200: jobView, ...errors },
     },
   }, async (req) => jobs.cancel((req.params as any).id));
 
   app.get('/api/v1/pty', { websocket: true, preHandler: gate, schema: { hide: true } }, async (socket, req) => {
     const pty = await loadPty();
+    if (socket.readyState !== 1) return;
     if (!pty) {
       socket.send(JSON.stringify(new ApiError('feature_unsupported', 'node-pty is not installed', { feature: 'pty' }).toBody()));
       socket.close(1011);
@@ -277,11 +328,9 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
       name: 'xterm-256color', cols: Number(q.cols) || 80, rows: Number(q.rows) || 24,
       cwd: q.cwd || process.env.HOME || process.env.USERPROFILE || '/', env: { ...process.env, ...(display ? { DISPLAY: display } : {}), TERM: 'xterm-256color' },
     });
-    term.onData((d: string) => { if (socket.readyState === 1) socket.send(d); });
-    term.onExit(({ exitCode }: { exitCode: number }) => {
-      if (socket.readyState === 1) { socket.send(JSON.stringify({ exit: exitCode })); socket.close(1000); }
-    });
-    socket.on('message', (data: Buffer, isBinary: boolean) => {
+    let done = false;
+    const input = (data: Buffer, isBinary: boolean) => {
+      if (done) return;
       const s = data.toString('utf8');
       if (!isBinary && s.startsWith('{"resize"')) {
         try {
@@ -291,8 +340,35 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
         } catch { /* fallthrough: treat as input */ }
       }
       term.write(s);
+    };
+    const cleanup = (kill: boolean) => {
+      if (done) return;
+      done = true;
+      socket.off('message', input);
+      dataSubscription.dispose();
+      exitSubscription.dispose();
+      if (kill) { try { term.kill(); } catch { /* already gone */ } }
+    };
+    const drop = () => {
+      if (done) return;
+      cleanup(true);
+      socket.terminate();
+    };
+    const send = (data: string) => {
+      if (done || socket.readyState !== 1) return;
+      if (socket.bufferedAmount + Buffer.byteLength(data) > MAX_STREAM_BUFFER) return drop();
+      try { socket.send(data, error => { if (error) drop(); }); } catch { drop(); }
+    };
+    const dataSubscription = term.onData(send);
+    const exitSubscription = term.onExit(({ exitCode }: { exitCode: number }) => {
+      send(JSON.stringify({ exit: exitCode }));
+      if (done) return;
+      cleanup(false);
+      if (socket.readyState === 1) socket.close(1000);
     });
-    socket.on('close', () => { try { term.kill(); } catch { /* gone */ } });
+    socket.on('message', input);
+    socket.once('close', () => cleanup(true));
+    socket.once('error', drop);
   });
 
   const pathQuery = {
