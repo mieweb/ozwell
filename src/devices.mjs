@@ -26,7 +26,10 @@ export async function devices([action, ...args]) {
     headers: { Authorization: 'Bearer ' + token, 'User-Id': user, 'X-Ozwell-User-Id': user, ...(login && { 'Content-Type': 'application/json' }) },
     ...(login && { method: 'POST', body: '{}' }),
   }).catch(() => { throw new Error('Could not reach the Orchestrator. Check --server.'); });
-  if (!response.ok) throw new Error(`Orchestrator request failed (HTTP ${response.status}).`);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`Orchestrator request failed (HTTP ${response.status}).`);
+  }
   // Keep diagnostics independent of response bodies, including malformed JSON.
   const body = await response.json().catch(() => null);
   const invalid = new Error('Unexpected Orchestrator response.');

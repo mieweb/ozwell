@@ -55,6 +55,12 @@ test('does not follow redirects, echo failures or print untrusted browser links'
   assert.equal(api.requests.length, 5);
 });
 
+test('exits on an HTTP error without waiting for the body to finish', async t => {
+  const { origin } = await fixture(t, res => res.writeHead(401).write('operator-secret'));
+  const args = [cli, 'devices', 'list', '--server', origin];
+  await rejected(exec(process.execPath, args, { env, timeout: 5_000 }), /HTTP 401/);
+});
+
 test('rejects insecure origins, embedded credentials and missing configuration', async () => {
   for (const server of ['http://other.example', 'https://operator-secret@example.org', 'https://example.org/path']) {
     await rejected(run(['list', '--server', server]), /HTTPS Orchestrator origin/);
