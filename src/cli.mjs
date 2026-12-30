@@ -5,6 +5,8 @@ const help = `Ozwell CLI
 Usage:
   ozwell agent create --server <url> --file <agent.yaml> [--name <alias>]
   ozwell agent run <alias> [--port <port>]
+  ozwell devices list --server <origin> [--user <id>]
+  ozwell devices login --server <origin> [--user <id>]
   ozwell neb [flags]
   ozwell neb configure
   ozwell --version
@@ -24,6 +26,10 @@ export async function main(argv) {
     const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
     console.log(manifest.version);
     return;
+  }
+  if (command === 'devices') {
+    const { devices } = await import('./devices.mjs');
+    return devices(args);
   }
   if (command === 'agent') {
     const [action, ...options] = args;
