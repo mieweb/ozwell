@@ -20,10 +20,13 @@
 // Discovery, scheduling, backoff and the 404 handling for older computers are shared; each
 // stream has its own cursor and backoff. As with logs, the first pull starts at "now"
 // (cursor=end): spans buffered before are not backfilled.
+import { readBounded } from './bounded-response.ts';
 import { otlpJsonToProto } from './otlp.ts';
 import type { Metrics } from './metrics.ts';
 import { untraced } from './untraced.ts';
 import { observedOwner, type Computer, type Provider } from './providers/types.ts';
+
+export { readBounded };
 
 export interface LogLogger { info: (o: object, m: string) => void; warn: (o: object, m: string) => void }
 
@@ -132,27 +135,6 @@ export function tagExport(buf: Buffer, extra: Buffer): { body: Buffer; entries: 
     }
   }
   return { body: Buffer.concat(out), entries, cursor };
-}
-
-/** Keep at most `limit` bytes. At the boundary, wait for EOF or actual overflow. */
-export async function readBounded(res: Response, limit: number): Promise<{ buf: Buffer; truncated: boolean }> {
-  if (!res.body) return { buf: Buffer.alloc(0), truncated: false };
-  const reader = res.body.getReader();
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return { buf: Buffer.concat(parts), truncated: false };
-    if (!value.length) continue;
-    const remaining = limit - size;
-    if (value.length > remaining) {
-      if (remaining > 0) parts.push(value.subarray(0, remaining));
-      await reader.cancel().catch(() => undefined);
-      return { buf: Buffer.concat(parts), truncated: true };
-    }
-    parts.push(value);
-    size += value.length;
-  }
 }
 
 export class LogPuller {

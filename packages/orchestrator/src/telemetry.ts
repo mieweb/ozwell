@@ -20,6 +20,7 @@ import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
 import { PinoInstrumentation } from '@opentelemetry/instrumentation-pino';
 import { FastifyOtelInstrumentation } from '@fastify/otel';
+import { isCredentialPath } from './request-privacy.ts';
 
 export interface TelemetryConfig {
   tracesEndpoint?: string;
@@ -56,7 +57,7 @@ export function buildSdk(c: TelemetryConfig): NodeSDK | null {
       new UndiciInstrumentation(), // fetch: opensource-server API, instances
       // trace_id/span_id in every pino line; records also go over OTLP when logs are on.
       new PinoInstrumentation({ disableLogSending: !c.logsEndpoint }),
-      new FastifyOtelInstrumentation({ registerOnInitialization: true, ignorePaths: ({ url }) => url === '/health' || url.startsWith('/auth/') || url.startsWith('/pair/') }),
+      new FastifyOtelInstrumentation({ registerOnInitialization: true, ignorePaths: ({ url }) => url === '/health' || isCredentialPath(url) }),
     ],
   });
 }

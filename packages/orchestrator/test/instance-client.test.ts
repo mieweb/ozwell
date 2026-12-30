@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAX_FRAME_BYTES } from '../../neb/src/device/protocol.ts';
 import { InstanceClient } from '../src/instance-client.ts';
 
 const minute = 60_000;
@@ -49,6 +50,33 @@ describe('InstanceClient session lifetime', () => {
   });
 
   const call = (name: string, token = 'token') => client.callTool('key', 'http://instance', token, 'agent', name, {});
+
+  it.each(['application/json', 'text/event-stream'])('cancels oversized %s responses without accepting a valid prefix or retrying', async type => {
+    const message = '{"result":{"content":[{"type":"text","text":"é"}]}}';
+    const prefix = Buffer.from(type === 'application/json' ? message : `data: ${message}\n\n`);
+    const cancel = vi.fn();
+    respond = () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(prefix);
+        controller.enqueue(Buffer.alloc(MAX_FRAME_BYTES - prefix.length, 0x20));
+        controller.enqueue(Buffer.from(' ')); // Only the last byte exceeds the limit.
+      },
+      pull(controller) { controller.close(); },
+      cancel,
+    }, { highWaterMark: 0 }), {
+      headers: type === 'application/json' ? { 'content-type': type, 'content-length': '1' } : { 'content-type': type },
+    });
+    await expect(call('click')).rejects.toMatchObject({ reason: 'limit_exceeded', unreachable: false });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(calls).toEqual(['s1']);
+  });
+
+  it('accepts an SSE tool result exactly at the response byte limit', async () => {
+    const message = Buffer.from('data: {"result":{"content":[]}}\n\n');
+    respond = () => new Response(Buffer.concat([message, Buffer.alloc(MAX_FRAME_BYTES - message.length, 0x20)]),
+      { headers: { 'content-type': 'text/event-stream' } });
+    await expect(call('screenshot')).resolves.toEqual({ content: [] });
+  });
 
   it('keeps a shared session until five idle minutes after the final response body completes', async () => {
     let body!: ReadableStreamDefaultController<Uint8Array>;

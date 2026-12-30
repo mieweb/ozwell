@@ -372,6 +372,25 @@ describe('native OIDC browser routes', () => {
     } finally { fetchSpy.mockRestore(); }
   });
 
+  it('omits encoded and malformed credential paths from request logs even when routing fails', async () => {
+    const logs: string[] = [];
+    const { app } = await server({ browserOidc, logger: { stream: { write(line: string) { logs.push(line); } } } });
+    for (const url of [
+      '/auth%2Fcallback?code=sample-sensitive-code',
+      '/%61uth/callback?state=sample-sensitive-state',
+      '/pair%2fsample-sensitive-key/neb.tgz',
+      '/p%61ir/sample-sensitive-key',
+      '/auth%252fcallback?code=sample-sensitive-nested',
+      '/malformed%zz/sample-sensitive-fragment',
+    ]) {
+      const reply = await app.inject({ method: 'POST', url });
+      expect(reply.statusCode).toBeGreaterThanOrEqual(400);
+    }
+    await app.inject('/health');
+    expect(logs.join('')).toContain('/health');
+    expect(logs.join('')).not.toContain('sample-sensitive');
+  });
+
   it('handles the callback and logout locally and keeps management and device routes independent', async () => {
     const logs: string[] = [];
     const { app } = await server({ browserOidc, logger: { stream: { write(line: string) { logs.push(line); } } } });

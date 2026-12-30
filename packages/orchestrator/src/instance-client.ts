@@ -4,6 +4,8 @@
 // surfaces as an unhandled error). Sessions are cached per instance+user as an
 // optimisation only; a lost session (instance restarted) is simply re-initialised.
 import { context, propagation } from '@opentelemetry/api';
+import { MAX_FRAME_BYTES } from '../../neb/src/device/protocol.ts';
+import { readBounded } from './bounded-response.ts';
 
 const PROTOCOL = '2025-06-18';
 
@@ -111,7 +113,11 @@ export class InstanceClient {
       if (res.status === 503) throw new InstanceError('target_unavailable', 'the computer is unavailable (HTTP 503)', true);
       return { res, msg: null };
     }
-    const text = await res.text();
+    // Bound decoded bytes even for chunked responses. The tool may already
+    // have run, so never mark overflow as an unreachable (retryable) request.
+    const { buf, truncated } = await readBounded(res, MAX_FRAME_BYTES);
+    if (truncated) throw new InstanceError('limit_exceeded', `MCP response exceeds ${MAX_FRAME_BYTES} bytes`);
+    const text = new TextDecoder().decode(buf);
     const json = text.trimStart().startsWith('{') ? text : text.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5)).join('');
     return { res, msg: json ? JSON.parse(json) : null };
   }

@@ -14,6 +14,7 @@ import { createBrowserOidc, type BrowserOidcOptions } from './browser-oidc.ts';
 import { browserGuides, browserHome, browserLanding, browserPairing, pairingScriptHash } from './browser-home.ts';
 import { readBrowserSession } from './browser-session.ts';
 import { desktopRoutes, isDesktopRoute } from './desktop-viewer.ts';
+import { isCredentialPath } from './request-privacy.ts';
 
 import { cliBootstrap, installedDownloads, pairingInstaller, pairingLink } from './pairing-installer.ts';
 
@@ -71,7 +72,7 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   // A mistyped method or extra path segment can miss the intended route. Silence
   // these requests before Fastify logs the incoming URL or constructs a 404.
   app.setChildLoggerFactory((logger, bindings, options, request) => logger.child(bindings,
-    (request.url?.startsWith('/pair/') || request.url?.startsWith('/auth/')) ? { ...options, level: 'silent' } : options));
+    isCredentialPath(request.url) ? { ...options, level: 'silent' } : options));
   app.setErrorHandler((error, req, reply) => {
     if (error instanceof DeviceError) return reply.code(error.statusCode).send({ error: { reason: error.reason, message: error.message } });
     if (error instanceof z.ZodError) return reply.code(400).send({ error: { reason: 'invalid_request', message: error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ') } });
