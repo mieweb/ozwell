@@ -11,6 +11,7 @@ const script = ['keyboard.js', 'native.js'].map(file =>
 function viewer(holdOpen = false, backend = 'macos') {
   const calls: string[] = [];
   const clicks: { sequence: number; x: number; screenshot_id: string }[] = [];
+  const scrolls: { x: number; y: number; dy: number }[] = [];
   const history: string[] = [];
   const keys: { action: string; text?: string; keys?: string[]; key?: string }[] = [];
   let now = 1, frames = 0, opens = 0, paints = 0;
@@ -42,8 +43,9 @@ function viewer(holdOpen = false, backend = 'macos') {
     }
     if (action !== 'input' || !history.includes(body.event.screenshot_id))
       return Response.json({ error: { message: 'stale frame' } }, { status: 409 });
-    const { x, screenshot_id } = body.event;
-    clicks.push({ sequence: body.sequence, x, screenshot_id });
+    const { x, y, dy, screenshot_id } = body.event;
+    if (body.event.action === 'scroll') scrolls.push({ x, y, dy });
+    else clicks.push({ sequence: body.sequence, x, screenshot_id });
     now += 480;
     return Response.json({ ok: true });
   }
@@ -80,7 +82,7 @@ function viewer(holdOpen = false, backend = 'macos') {
   });
 
   return {
-    calls, clicks, buttons, keys, el, opened, released, paints: () => paints, active: () => active,
+    calls, clicks, scrolls, buttons, keys, el, opened, released, paints: () => paints, active: () => active,
     click: (x: number) => el('screen').emit('click', { clientX: x, clientY: 5 }),
     key: (key: string, extra = {}) => document.emit('keydown', {
       key, target: el(active), getModifierState: () => false, preventDefault: noop, ...extra,
@@ -133,9 +135,45 @@ describe('desktop viewer scheduling', () => {
     expect(tab.calls).toEqual(['open', 'release', 'open', 'frame']);
     expect(tab.paints()).toBe(1);
   });
+
+  it('only combines queued scrolls at the same point on the desktop', async () => {
+    const tab = viewer();
+    await flush();
+    tab.buttons.control.onclick();
+    tab.click(1); // Hold the queue while the first input is in flight.
+    for (const [x, y] of [[10, 20], [10, 20], [75, 20], [75, 80]]) {
+      tab.el('screen').emit('wheel', { clientX: x, clientY: y, deltaX: 0, deltaY: 45, preventDefault() {} });
+    }
+    await flush();
+    for (let step = 0; step < 5 && tab.scrolls.length < 3; step++) await tab.step();
+    expect(tab.scrolls).toEqual([
+      { x: 10, y: 20, dy: 2 }, { x: 75, y: 20, dy: 1 }, { x: 75, y: 80, dy: 1 },
+    ]);
+  });
 });
 
 describe('desktop viewer keyboard', () => {
+  it('releases control on Escape during composition and drops queued and uncommitted input', async () => {
+    const tab = viewer();
+    await flush();
+    tab.buttons.control.onclick();
+    tab.el('keyboard').onclick();
+    tab.key('Enter');
+    tab.key('ArrowLeft');
+    const input = tab.el('keyboardInput');
+    input.emit('compositionstart');
+    input.value = 'ni';
+    tab.key('Escape', { isComposing: true, keyCode: 229 });
+    expect(tab.el('keys').hidden).toBe(true);
+    expect(input.value).toBe('');
+    expect(tab.active()).toBe('screen');
+    input.emit('compositionend', { data: '你' });
+    tab.key('x');
+    await flush();
+    await tab.step();
+    expect(tab.keys).toEqual([{ action: 'press', key: 'Enter' }]);
+  });
+
   it.each(['macos', 'windows', 'x11'])('routes physical keys and remote clipboard shortcuts on %s', async backend => {
     const tab = viewer(false, backend);
     await flush();

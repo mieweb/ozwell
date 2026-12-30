@@ -198,7 +198,8 @@ function enqueue(kind, event) {
   const last = queue.at(-1)?.event;
   if (last?.action === 'move') queue.pop();
   if (event.action === 'type' && last?.action === 'type' && last.text.length + event.text.length <= textBatch) last.text += event.text;
-  else if (event.action === 'scroll' && last?.action === 'scroll' && last.screenshot_id === event.screenshot_id) {
+  else if (event.action === 'scroll' && last?.action === 'scroll' &&
+           last.screenshot_id === event.screenshot_id && last.x === event.x && last.y === event.y) {
     last.dx = clamp(last.dx + event.dx, -20, 20);
     last.dy = clamp(last.dy + event.dy, -20, 20);
   } else queue.push({ kind, event });

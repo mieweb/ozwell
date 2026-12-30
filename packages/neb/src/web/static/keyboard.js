@@ -96,12 +96,13 @@ function setupKeyboard({ el, screen, isControlling, backend, send, available, re
   }
 
   document.addEventListener('keydown', e => {
-    if (!isControlling() || e.isComposing || composing || e.keyCode === 229) return;
+    if (!isControlling()) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       release();
       return;
     }
+    if (e.isComposing || composing || e.keyCode === 229) return;
     if (!review.hidden || ![screen, input, document.body].includes(e.target)) return;
     const printable = [...e.key].length === 1 && !/[\x00-\x1f\x7f]/.test(e.key);
     if (!printable && !namedKeys.has(e.key)) return;
