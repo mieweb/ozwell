@@ -22,7 +22,8 @@ export async function devices([action, ...args]) {
   const login = action === 'login';
   const response = await fetch(origin + '/api/v1/devices' + (login ? '/browser' : ''), {
     redirect: 'error', signal: AbortSignal.timeout(15_000),
-    headers: { Authorization: 'Bearer ' + token, 'X-Ozwell-User-Id': user, ...(login && { 'Content-Type': 'application/json' }) },
+    // Older Orchestrators still require the alias.
+    headers: { Authorization: 'Bearer ' + token, 'User-Id': user, 'X-Ozwell-User-Id': user, ...(login && { 'Content-Type': 'application/json' }) },
     ...(login && { method: 'POST', body: '{}' }),
   }).catch(() => { throw new Error('Could not reach the Orchestrator. Check --server.'); });
   if (!response.ok) throw new Error(`Orchestrator request failed (HTTP ${response.status}).`);

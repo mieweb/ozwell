@@ -17,7 +17,7 @@ test('worker accepts authenticated local prompts and sends only its scoped agent
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
-    records.push({ url: req.url, auth: req.headers.authorization, body });
+    records.push({ url: req.url, auth: req.headers.authorization, id: req.headers['agent-id'], name: req.headers['agent-name'], body });
     if (body.messages[0].content === 'upstream failure') {
       res.writeHead(401).end('Private diagnostic');
     } else {
@@ -40,6 +40,7 @@ test('worker accepts authenticated local prompts and sends only its scoped agent
 
   const env = { ...process.env, OZWELL_CONFIG_DIR: config };
   delete env.OZWELL_RUNNER_TOKEN;
+  delete env.OZWELL_AGENT_ID;
   const proc = spawn(process.execPath, ['--input-type=module', '-e', START, '--', 'fixture', '--port', '0'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = once(proc, 'exit');
   t.after(() => { if (proc.exitCode === null && proc.signalCode === null) proc.kill(); });
@@ -58,11 +59,14 @@ test('worker accepts authenticated local prompts and sends only its scoped agent
   const response = await post('{"prompt":"hello"}');
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), completion);
+  assert.match(records[0].id, /^[a-f0-9-]{36}$/);
   assert.deepEqual(records, [{
+    id: records[0].id, name: 'fixture',
     url: '/test/v1/chat/completions', auth: 'Bearer test-scoped-agent-key',
     body: { messages: [{ role: 'user', content: 'hello' }], stream: false },
   }]);
   const rejected = await post('{"prompt":"upstream failure"}');
+  assert.equal(records[1].id, records[0].id);
   assert.equal(rejected.status, 502);
   assert.deepEqual(await rejected.json(), { error: 'Ozwell API returned HTTP 401.' });
 

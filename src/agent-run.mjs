@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { parseArgs } from 'node:util';
@@ -49,7 +49,10 @@ async function readPrompt(req) {
 async function complete(agent, prompt, signal) {
   const response = await fetch(`${agent.server}/v1/chat/completions`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${agent.agentKey}`, 'content-type': 'application/json' },
+    headers: {
+      authorization: `Bearer ${agent.agentKey}`, 'content-type': 'application/json',
+      'Agent-Id': agent.workerId, 'Agent-Name': agent.name.slice(0, 64),
+    },
     body: JSON.stringify({ messages: [{ role: 'user', content: prompt }], stream: false }),
     redirect: 'error',
     signal,
@@ -117,6 +120,9 @@ export async function runAgent(argv) {
   if (positionals.length !== 1) throw new Error(HELP);
   if (!/^\d+$/.test(values.port) || Number(values.port) > 65535) throw new Error('Port must be an integer from 0 to 65535.');
   const agent = await loadAgent(positionals[0]);
+  // Several workers can run the same registered definition.
+  agent.workerId = process.env.OZWELL_AGENT_ID ?? randomUUID();
+  if (!/^[!-~]{1,256}$/.test(agent.workerId)) throw new Error('OZWELL_AGENT_ID must be 1–256 printable ASCII characters without spaces.');
   const token = process.env.OZWELL_RUNNER_TOKEN ?? agent.runnerToken;
   if (typeof token !== 'string' || !/^[!-~]{16,1024}$/.test(token)) {
     throw new Error('Set OZWELL_RUNNER_TOKEN to a local token of 16 to 1024 printable characters without spaces.');

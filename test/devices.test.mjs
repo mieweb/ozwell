@@ -21,7 +21,7 @@ async function fixture(t, respond) {
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const data of req) body += data;
-    requests.push([req.method, req.url, req.headers.authorization, req.headers['x-ozwell-user-id'], body]);
+    requests.push([req.method, req.url, req.headers.authorization, req.headers['user-id'], req.headers['x-ozwell-user-id'], body]);
     respond(res, origin, requests.length);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -37,8 +37,8 @@ test('lists safe fields and requests a one-time private link for the selected us
   assert.deepEqual(JSON.parse((await api.call('list')).stdout), { devices: [device] });
   assert.equal((await api.call('login', '--user', 'bob')).stdout, api.origin + '/#login=private-link\n');
   assert.deepEqual(api.requests, [
-    ['GET', '/api/v1/devices', 'Bearer operator-secret', 'alice', ''],
-    ['POST', '/api/v1/devices/browser', 'Bearer operator-secret', 'bob', '{}'],
+    ['GET', '/api/v1/devices', 'Bearer operator-secret', 'alice', 'alice', ''],
+    ['POST', '/api/v1/devices/browser', 'Bearer operator-secret', 'bob', 'bob', '{}'],
   ]);
 });
 
