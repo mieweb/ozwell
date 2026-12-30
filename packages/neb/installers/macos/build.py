@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the standalone Connect Neb.app or package its signed release."""
+"""Build the standalone Ozwell Control.app or package its signed release."""
 import argparse
 import hashlib
 import json
@@ -16,8 +16,10 @@ from disk_image import build_image
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 APP_ID = 'org.mieweb.ozwell.connect-neb'
+HELPER_ID = APP_ID + '.cua-driver'
+APP_NAME = 'Ozwell Control'
 VERSION = '0.2.0'
-CLI_SHA256 = 'dc321b630f3feeb70318be6eb4f17ed4f36ed5e3e6e30302883f5f1f06e8d0d4'
+CLI_SHA256 = '80bd307d80e257196a3650d110bfab7081a232156f290d907122e233a8075ea5'
 LOCK_SHA256 = 'd80d7fba54b40e476c1a39a793e3dd6e53a1f1e490d3d26b2e58665ced75fc3e'
 NODE = '24.24.0'
 CUA = '0.38.0'
@@ -63,12 +65,15 @@ def unpack_driver(cache, temp):
     driver_archive = fetch(cache, driver_name + '.tar.gz',
                            f'https://github.com/trycua/cua/releases/download/cua-driver-rs-v{CUA}/{driver_name}.tar.gz',
                            CUA_SHA256)
-    run('/usr/bin/tar', '-xzf', driver_archive, '-C', temp, f'{driver_name}/CuaDriver.app',
+    # Use the standalone executable from the release. Its sibling app has a
+    # separate signing identity, entitlements and macOS permission owner.
+    run('/usr/bin/tar', '-xzf', driver_archive, '-C', temp, f'{driver_name}/cua-driver',
         f'{driver_name}/LICENSE', f'{driver_name}/THIRD_PARTY_NOTICES.md')
     folder = temp / driver_name
-    run('codesign', '--verify', '--deep', '--strict', '--all-architectures', '-R',
-        '=anchor apple generic and identifier "com.trycua.driver" and certificate leaf[subject.OU] = YCK386LBJ7',
-        folder / 'CuaDriver.app')
+    run('codesign', '--verify', '--strict', '--all-architectures', '-R',
+        '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
+        'and identifier "cua-driver" and certificate leaf[subject.OU] = "YCK386LBJ7"',
+        folder / 'cua-driver')
     return folder
 
 
@@ -82,6 +87,7 @@ def install_runtime(resources, helpers, cli, cache, temp):
     notices.mkdir()
     shutil.copyfile(temp / 'node-pkg/Resources/license.rtf', notices / 'Node.rtf')
     driver = unpack_driver(cache, temp)
+    shutil.copy2(driver / 'cua-driver', helpers / 'cua-driver')
     shutil.copyfile(driver / 'LICENSE', notices / 'Cua-LICENSE.txt')
     shutil.copyfile(driver / 'THIRD_PARTY_NOTICES.md', notices / 'Cua-THIRD_PARTY_NOTICES.md')
     verify_inputs(cli)
@@ -89,6 +95,7 @@ def install_runtime(resources, helpers, cli, cache, temp):
         tar.extractall(temp / 'cli', filter='data')
     neb = resources / 'neb'
     shutil.move(temp / 'cli/package', neb)
+    shutil.copyfile(HERE / 'verify-driver.cjs', neb / 'verify-driver.cjs')
     manifest = json.loads((neb / 'package.json').read_text())
     if (manifest['name'], manifest['version']) != ('@mieweb/neb', VERSION):
         raise ValueError('Unexpected bundled Neb CLI')
@@ -106,6 +113,9 @@ def install_runtime(resources, helpers, cli, cache, temp):
         tree = install / 'node_modules'
         if not (tree / '@openclaw' / f'fs-safe-darwin-{cpu}' / 'fs-safe-native.node').is_file():
             raise ValueError(f'Missing native filesystem binding for {cpu}')
+        native = tree / '@trycua' / f'cua-driver-darwin-{cpu}'
+        if not all((native / file).is_file() for file in ['libcua_driver_sdk.dylib', 'cua_driver_node_runtime.node']):
+            raise ValueError(f'Missing embedded driver SDK for {cpu}')
         if cpu == 'arm64':
             shutil.move(tree, modules)
         else:
@@ -127,13 +137,27 @@ def install_runtime(resources, helpers, cli, cache, temp):
     return modules
 
 
-def sign(identity, path, entitlements=None):
+def install_icon(resources, temp):
+    icons = temp / 'AppIcon.iconset'
+    icons.mkdir()
+    for size in [16, 32, 128, 256, 512]:
+        for scale in [1, 2]:
+            suffix = '' if scale == 1 else '@2x'
+            px = str(size * scale)
+            run('/usr/bin/sips', '-s', 'format', 'png', '-z', px, px, HERE / 'AppIcon.svg',
+                '--out', icons / f'icon_{size}x{size}{suffix}.png', stdout=subprocess.DEVNULL)
+    run('/usr/bin/iconutil', '-c', 'icns', '-o', resources / 'AppIcon.icns', icons)
+
+
+def sign(identity, path, entitlements=None, identifier=None):
     args = ['codesign', '--force', '--sign', identity,
             '--timestamp=none' if identity == '-' else '--timestamp']
     # Local ad hoc signatures have no Team ID for Node to match to its addons.
     # All release binaries and the app itself always use the hardened runtime.
     if identity != '-' or path.name != 'node':
         args.extend(['--options', 'runtime'])
+    if identifier:
+        args.extend(['--identifier', identifier])
     if entitlements:
         args.extend(['--entitlements', entitlements])
     run(*args, path)
@@ -141,26 +165,33 @@ def sign(identity, path, entitlements=None):
 
 def build_app(app, cli, cache, identity):
     if app.exists():
-        raise ValueError('Choose a new output path for Connect Neb.app')
+        raise ValueError('Choose a new output path for Ozwell Control.app')
     with tempfile.TemporaryDirectory() as directory:
         temp = Path(directory)
-        staged = temp / 'Connect Neb.app'
+        staged = temp / 'Ozwell Control.app'
         contents = staged / 'Contents'
         resources, binaries, helpers = [contents / folder for folder in ['Resources', 'MacOS', 'Helpers']]
         resources.mkdir(parents=True)
         binaries.mkdir()
         helpers.mkdir()
         (contents / 'Info.plist').write_bytes(plistlib.dumps({
-            'CFBundleExecutable': 'ConnectNeb', 'CFBundleIdentifier': APP_ID,
-            'CFBundleName': 'Connect Neb', 'CFBundleDisplayName': 'Connect Neb',
+            'CFBundleExecutable': 'OzwellControl', 'CFBundleIdentifier': APP_ID,
+            'CFBundleName': APP_NAME, 'CFBundleDisplayName': APP_NAME,
+            'CFBundleDevelopmentRegion': 'en', 'CFBundleIconFile': 'AppIcon',
+            'NSScreenCaptureUsageDescription': 'Ozwell Control checks screen access locally, then shows your screen to the viewer when you start sharing.',
             'CFBundlePackageType': 'APPL', 'CFBundleInfoDictionaryVersion': '6.0',
             'CFBundleShortVersionString': VERSION, 'CFBundleVersion': VERSION,
             'LSMinimumSystemVersion': '14.0', 'OzwellCLIArchiveSHA256': CLI_SHA256,
         }))
+        install_icon(resources, temp)
+        for localization in HERE.glob('*.lproj'):
+            shutil.copytree(localization, resources / localization.name)
         modules = install_runtime(resources, helpers, cli, cache, temp)
         run('xcrun', 'clang', '-arch', 'arm64', '-arch', 'x86_64', '-mmacosx-version-min=14.0',
             '-Wall', '-Wextra', '-Werror', '-fobjc-arc', '-framework', 'AppKit', '-framework', 'Security',
-            '-o', binaries / 'ConnectNeb', HERE / 'main.m')
+            '-framework', 'ApplicationServices', '-framework', 'ScreenCaptureKit',
+            '-framework', 'CoreGraphics', '-framework', 'QuartzCore',
+            '-o', binaries / 'OzwellControl', *sorted(HERE.glob('*.m')))
         for target in sorted([*modules.rglob('*.node'), *modules.rglob('*.dylib'), *modules.rglob('spawn-helper')]):
             if target.name == 'spawn-helper':
                 target.chmod(0o755)
@@ -168,10 +199,11 @@ def build_app(app, cli, cache, identity):
         entitlements = temp / 'node-entitlements.plist'
         entitlements.write_bytes(plistlib.dumps({'com.apple.security.cs.allow-jit': True}))
         sign(identity, helpers / 'node', entitlements)
+        sign(identity, helpers / 'cua-driver', identifier=HELPER_ID)
         sign(identity, staged)
         check_app(staged)
         run(helpers / 'node', '--input-type=module', '-e',
-            "import 'sharp'; import {getFsSafeNativeStatus} from '@openclaw/fs-safe';"
+            "import 'sharp'; import '@trycua/cua-driver'; import {getFsSafeNativeStatus} from '@openclaw/fs-safe';"
             "if (!(await getFsSafeNativeStatus({probe:true})).loaded) throw Error('Missing native filesystem support');",
             cwd=resources / 'neb')
         run('ditto', staged, app)
@@ -180,19 +212,23 @@ def build_app(app, cli, cache, identity):
 def check_app(app):
     contents = app / 'Contents'
     info = plistlib.loads((contents / 'Info.plist').read_bytes())
-    if (info.get('CFBundleIdentifier'), info.get('CFBundleVersion'), info.get('OzwellCLIArchiveSHA256')) != (
-            APP_ID, VERSION, CLI_SHA256):
-        raise ValueError('Expected the matching standalone Connect Neb release.')
-    for relative in ['MacOS/ConnectNeb', 'Helpers/node']:
+    if (info.get('CFBundleIdentifier'), info.get('CFBundleVersion'), info.get('OzwellCLIArchiveSHA256'),
+            info.get('CFBundleDisplayName'), info.get('CFBundleExecutable')) != (
+            APP_ID, VERSION, CLI_SHA256, APP_NAME, 'OzwellControl'):
+        raise ValueError('Expected the matching standalone Ozwell Control release.')
+    for relative in ['MacOS/OzwellControl', 'Helpers/node', 'Helpers/cua-driver']:
         arches = subprocess.check_output(['xcrun', 'lipo', '-archs', contents / relative], text=True)
         if set(arches.split()) != {'arm64', 'x86_64'}:
             raise ValueError(f'{relative} must support arm64 and x86_64')
     resources = contents / 'Resources'
-    if {item.name for item in resources.iterdir()} != {'Licenses', 'neb'} or not (
-            resources / 'neb/dist/neb/cli.js').is_file():
-        raise ValueError('Expected the native launcher, installed Neb CLI and license notices')
-    if {item.name for item in (contents / 'Helpers').iterdir()} != {'node'}:
-        raise ValueError('Expected the standalone universal Node runtime')
+    required = ['AppIcon.icns', 'neb/dist/neb/cli.js', 'neb/verify-driver.cjs',
+                'Licenses/Cua-LICENSE.txt', 'Licenses/Cua-THIRD_PARTY_NOTICES.md', 'Licenses/Node.rtf']
+    if not all((resources / name).is_file() for name in required):
+        raise ValueError('Expected the app icon, bundled Neb CLI, permission check and license notices')
+    if {item.name for item in (contents / 'Helpers').iterdir()} != {'node', 'cua-driver'}:
+        raise ValueError('Expected only the standalone Node runtime and embedded driver')
+    run('codesign', '--verify', '--strict', '--all-architectures', '-R',
+        f'=identifier "{HELPER_ID}"', contents / 'Helpers/cua-driver')
     run('codesign', '--verify', '--deep', '--strict', '--all-architectures', app)
 
 
@@ -213,10 +249,7 @@ def main():
         build_app(args.build_app, args.neb, args.cache, args.identity)
     else:
         check_app(args.pack_app)
-        with tempfile.TemporaryDirectory() as directory:
-            helper = unpack_driver(args.cache, Path(directory)) / 'CuaDriver.app'
-            run('xcrun', 'stapler', 'validate', helper)
-            build_image(args.pack_app, helper, args.output)
+        build_image(args.pack_app, args.output)
 
 
 if __name__ == '__main__':

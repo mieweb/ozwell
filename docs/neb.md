@@ -21,7 +21,7 @@ the [orchestrator guide](orchestrator.md).
    | Download | How to run it |
    | --- | --- |
    | Windows · `ozwell-neb-windows-x64.exe` or `ozwell-neb-windows-arm64.exe` | Double-click the downloaded file. |
-   | macOS · `ozwell-neb-macos.dmg` | Open the disk image and double-click **Connect Neb**. Review the Orchestrator address and choose what to share in the app before connecting. |
+   | macOS · `ozwell-neb-macos.dmg` | Drag **Ozwell Control** from the disk image to **Applications**. Open the installed copy and keep the disk mounted until pairing finishes. For older **Connect Neb** downloads, run the app from the disk image. See [Mac setup](#macos). |
    | Linux · `ozwell-neb-linux-x64.sh` or `ozwell-neb-linux-arm64.sh` | Open a terminal in the download folder and run `sh ./` followed by the downloaded filename (for example, `sh ./ozwell-neb-linux-x64.sh`). |
 
    The Windows launcher is currently unsigned. Windows SmartScreen or an organization’s application policy may flag or block it.
@@ -121,10 +121,29 @@ to X11, probe the graphical session or capture the screen. Shell and file APIs
 remain independently available when shared, including while the desktop is
 locked. `none` leaves session/status access without those asset APIs.
 
+## View and control a desktop
+
+Select **Desktop** when configuring Neb and run it in the unlocked OS session you want to share. Grant screen capture permission and, for control, the platform's input permissions.
+
+* **From another computer**, sign in to the Orchestrator that owns the pairing and choose **Open desktop** next to the online device. The [relay](orchestrator.md#relay-a-desktop-through-the-firewall) uses Neb's outbound connection. Both services need builds with viewer support. If the link is missing, check the device version, connection and sharing choices.
+* **On the device**, use the private URL Neb prints at startup. To open it automatically without connecting to Orchestrator, run `npx ozwell neb --local-only --open`.
+
+The browser refreshes the image automatically. Choose **Enable control**, then click or tap a field on the shared desktop. Use your physical keyboard or open **Keyboard** to type from a phone or tablet. The keyboard panel also has Tab, arrow, Backspace and Enter keys. Press Escape or switch away from the browser to turn input off.
+
+* To cut, copy or paste **on the remote computer**, use the buttons labeled **Remote** in the keyboard panel. With the desktop canvas focused, the usual Command or Ctrl shortcuts also use the remote clipboard.
+* To send **text from this device**, paste into the keyboard panel's text field. Single-line text goes to the focused remote application immediately. Review line breaks and tabs before choosing **Send text**. They can submit commands or change fields. Send up to 2,048 UTF-16 code units per paste. The viewer never reads the remote clipboard back to your device.
+* Pinch or use **+** and **−** to zoom. Click the percentage to switch between fit and actual size. On a zoomed desktop, swipe to pan, scroll with a trackpad or wheel, or select the hand tool and drag. Turn the hand tool off to click again. Hold Alt or Option while scrolling to scroll the remote application when zoomed. At fit, ordinary scrolling goes to the remote application.
+
+Opening the remote viewer reserves the desktop even while input is off. **Pause viewing** or switch tabs to clear the image and release the reservation. Select **Resume viewing** to start again. If the computer locks or the connection drops, check the computer before reconnecting. An input sent just before disconnection may have taken effect.
+
+The viewer refreshes session-checked JPEG images up to 1,600 pixels on the longest edge. Refresh speed depends on the network and capture time. The viewer supports individual clicks and key actions. Remote drag-and-drop, held keys, audio and clipboard sync are unavailable.
+
+Start Neb with `--view-only` to disable control through the Orchestrator viewer and the local HTTP pointer and keyboard endpoints. This setting leaves separately authorized MCP, accessibility, shell and file operations unchanged. Keep your local API token private.
+
 ## Local access and configuration
 
 The default listener is `127.0.0.1:2069`. Use the access URL printed at startup
-for the local status/preview page. The token also works as a Bearer credential
+for the local desktop viewer and diagnostics. The token also works as a Bearer credential
 for `http://127.0.0.1:2069/api/v1/*` and `http://127.0.0.1:2069/mcp`. Keep the
 endpoint and token private: desktop input operates real applications with their
 existing access. Use a different port for each concurrently running daemon;
@@ -189,7 +208,8 @@ Neb uses `NEB_*` configuration, independently of the virtual computer service's
 | `--connector-state-file <file>` | `NEB_CONNECTOR_STATE_FILE`; retained enrolled-device identity |
 | `--device-name <name>` | `NEB_DEVICE_NAME` |
 | `--emp-file <path>` | `NEB_EMP_FILE`; explicit local emergency-latch path |
-| `--open` | Open the local status/preview page |
+| `--open` | `NEB_OPEN` opens the local desktop viewer |
+| `--view-only` | `NEB_VIEW_ONLY` disables browser control and local HTTP pointer and keyboard input |
 | `--log-level <level>` | `NEB_LOG_LEVEL`; default `info` |
 
 Use `neb --help` for the current command reference. Neb's automatic package updater
@@ -213,11 +233,13 @@ Desktop calls fail closed when session evidence cannot establish availability;
 Neb does not unlock a screen, switch users or operate a login/secure desktop.
 
 The native input queue serializes individual operations. The broker reserves
-one daemon's desktop. An active remote lease or unresolved desktop work blocks
-local HTTP and MCP desktop commands on that daemon. Different connector state
-files create separate ledgers, so daemons exposing the same OS session through
-different identities do not share a reservation. Host-wide arbitration and
-shared instrument leases require further work described in the
+one daemon's desktop. While a remote viewer or agent holds
+a lease, Neb blocks local HTTP and MCP desktop commands on that daemon.
+Unresolved desktop work also blocks access until
+[reconciliation](orchestrator.md#revoke-disconnect-and-reconcile-uncertain-work).
+Different connector state files create separate ledgers, so daemons exposing
+the same OS session through different identities do not share a reservation.
+Host-wide arbitration and shared instrument leases require further work described in the
 [orchestrator roadmap](../packages/orchestrator/plan.md). Establish one instrument
 authority before exposing one microscope through multiple sessions.
 
@@ -259,16 +281,21 @@ security boundary against code already running as the same OS account.
 
 ## macOS
 
-### Desktop prerequisites
+### Ozwell Control
 
-Use macOS 14 or newer. Skip the desktop-helper and consent steps for
-shell/files/status-only operation. Desktop sharing requires OS consent in
-addition to the owner's policy.
+Follow the instructions beside the macOS download on **Add device**. Older
+servers may still offer **Connect Neb**. Open that app directly from the disk
+image and keep the disk mounted while connected. Those builds use CuaDriver
+for desktop permissions.
 
-The standalone disk image includes **Connect Neb** and the vendor-signed CuaDriver helper. Open the
-disk image, double-click the app and choose what to share. Selecting **Desktop**
-starts the helper from that disk image. Keep the image mounted while Neb is running. macOS asks the owner to grant Accessibility and Screen
-Recording in System Settings before desktop control is available.
+Use the standalone app on macOS 14 or later. Open the disk image from **Add device**, drag **Ozwell Control** to **Applications** and launch the installed copy. If asked for the invitation, choose the mounted disk in the sidebar. Confirm the server address. A paired Mac can reconnect using its saved identity after ejecting the disk. If another Neb session is running, stop it before reconnecting.
+
+1. Select **Desktop** to open the [animated setup guide](ozwell-control-macos.md). You can also reopen it with **Setup guide**. Desktop, Shell and Files are independent. Leave all three unchecked for device status only.
+2. Choose **Open Settings** for each missing permission. Under **Privacy & Security**, enable **Ozwell Control** in **Screen & System Audio Recording** (sometimes **Screen Recording**) to let the viewer see your screen, and in **Accessibility** to allow clicks and typing. Use **+** to add the installed app if missing. Approvals for a separate CuaDriver installation do not carry over.
+3. Authenticate or choose **Quit & Reopen** if macOS asks. Choose **Check screen** for a local test that discards its frame. Once the guide says **Ready to share**, click **Done**, then **Start sharing** in the main window. If the invitation expires, use **Add device** to download a fresh disk and choose it in the app.
+4. Keep the app running. In the [web viewer](#view-and-control-a-desktop), use **Enable control** to send input. Choose **Stop sharing** on the Mac to end the connection. You can revoke grants at any time in System Settings.
+
+### Terminal and checkout installations
 
 For npm or checkout installations, install the signed `/Applications/CuaDriver.app`
 helper matching SDK 0.38.0. Follow the [Cua Driver quickstart](https://cua.ai/docs/cua-driver/quickstart).
@@ -392,12 +419,12 @@ uncertain action.
 | Windows | Enumeration, IDs, titles and bounds. Activation, resize, minimize, maximize, restore and close unsupported. Focused/maximized fields are `null`. |
 | Accessibility | AX snapshots, normalized roles, logical-point bounds, search and token-based background `press` without a foreground retry. App coverage varies; only enabled/selected states are exposed. Hidden traversal, generic `set_value`, `focus` and other actions are unsupported. Take a fresh snapshot after stale-token errors. |
 | Clipboard | Plain text in the user's real clipboard. Images unsupported; generation tracks daemon writes, not external changes. |
-| Viewer | Screenshot preview at `/`; native VNC/noVNC controls unavailable (`vnc.available=false`). |
+| Viewer | [Local and relayed desktop viewer](#view-and-control-a-desktop) with session checks on each frame. VNC is disabled. |
 
 Check `GET /api/v1/capabilities` for the `macos` backend's current limitations.
 The pilot targets one primary display. Multi-monitor arrangements, display
 changes, protected content and application-specific AX gaps need evaluation.
-Permission changes may require relaunching CuaDriver and restarting Neb. Input
+After a permission change, follow any relaunch prompt in Ozwell Control. Terminal users may need to restart CuaDriver and Neb. Input
 uses `focus_changed: null` when a focus change cannot be established. Xvfb and
 X11 display flags apply only to the X11 backend.
 
@@ -542,7 +569,7 @@ in-flight operation may nevertheless complete during a lock or disconnect.
 | Windows | Enumeration uses opaque hexadecimal HWNDs preserving all 64 bits. Bounds only; focused/maximized fields are `null`, and window mutations are unsupported. |
 | UI Automation | Normalized tree/search and exact-token `press` where exposed by the app. Tokens bind PID, HWND, native snapshot and observed session generation. No coordinate/foreground retry after refusal. Generic `set_value`, focus and hidden traversal unsupported. |
 | Clipboard | Plain text in the real clipboard; generation tracks daemon writes, not external changes. |
-| Viewer | Screenshot preview; native VNC streaming unavailable. |
+| Viewer | [Local and relayed desktop viewer](#view-and-control-a-desktop) with session checks on each frame. VNC is disabled. |
 
 On the Windows target, share desktop, then check `/api/v1/session`, capabilities,
 health, windows, a screenshot and a UIA tree while unlocked. Repeat the session

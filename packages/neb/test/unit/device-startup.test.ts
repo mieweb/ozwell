@@ -186,11 +186,14 @@ describe('Neb device ledger startup', () => {
     await expect(readFile(lock)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('drains admitted MCP desktop callbacks and their receipts before closing the runtime and unlocking', async () => {
+  it.each(['call', 'viewer'] as const)('drains an admitted %s click before closing MCP and unlocking', async action => {
     // Use the real in-memory MCP transport. Only the backend is a stand-in.
     const started = gate(), finish = gate();
     const desktop = new UnsharedDesktop('macos');
     Object.assign(desktop, { sessionStatus: async () => ({ state: 'available', session_id: 'test', session_generation: '1' }) });
+    const status = desktop.status();
+    status.features.input = { available: true };
+    vi.spyOn(desktop, 'status').mockReturnValue(status);
     const click = vi.spyOn(desktop, 'pointerAction').mockImplementation(async () => {
       started.open();
       await finish.wait;
@@ -204,20 +207,33 @@ describe('Neb device ledger startup', () => {
     const broker = ctx.broker = runtime.broker;
     const connector = new DeviceConnector({ stateFile, runtime });
     const close = vi.spyOn(runtime, 'close');
-    const stop = vi.spyOn(broker, 'stop');
+    const disconnect = vi.spyOn(broker, 'disconnect');
     try {
       await connector.start();
       const lease = await broker.handle({ type: 'request', action: 'acquire', id: 'lease', caller_id: 'a', ttl_ms: 30_000 }, vi.fn()) as DesktopLease;
-      const work = broker.handle({ type: 'request', action: 'call', name: 'click', id: 'call', caller_id: 'a',
+      const command = action === 'viewer' ? { action, sequence: 1 } : { action };
+      const work = broker.handle({ type: 'request', ...command, name: 'click', id: action, caller_id: 'a',
         lease_id: lease.id, fence: lease.fence, arguments: { x: 1, y: 2 } }, runtime.call.bind(runtime));
       const result = Promise.allSettled([work]);
       await started.wait;
       const stopping = connector.stop();
       expect(connector.stop()).toBe(stopping);
-      await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+      // Once disconnect has flushed its fence, only the active click should
+      // still be keeping the runtime and the identity lock alive.
+      await vi.waitFor(() => expect(disconnect.mock.settledResults[0]?.type).toBe('fulfilled'));
       expect(close).not.toHaveBeenCalled();
       await expect(fixture().connector.start()).rejects.toThrow('locked');
-      expect(JSON.parse(await readFile(ledger, 'utf8')).pending).toContain('call');
+      const pending = await readFile(ledger, 'utf8');
+      expect(JSON.parse(pending).pending).toEqual([action]);
+      // A crash here must prevent either local or remote control on restart.
+      const snapshot = ledger + '.crash';
+      await writeFile(snapshot, pending);
+      const restarted = new DeviceBroker(snapshot, async () => {}, () => true);
+      await restarted.start();
+      await expect(restarted.withLocalControl(vi.fn())).rejects.toThrow('reconciliation');
+      await expect(restarted.handle({ type: 'request', action: 'acquire', id: 'next', caller_id: 'b', ttl_ms: 30_000 }, vi.fn()))
+        .rejects.toThrow('reconciliation');
+      await restarted.stop();
       finish.open();
       await stopping;
       expect(await result).toMatchObject([{ status: 'fulfilled', value: { content: [{ type: 'text' }] } }]);

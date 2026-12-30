@@ -26,7 +26,12 @@ class NebRuntime implements ConnectorRuntime {
     this.broker = new DeviceBroker(stateFile + '.lease.json', () => requireDesktop(ctx),
       () => hasAsset(ctx.config, 'shell') && ctx.config.exec,
       () => hasAsset(ctx.config, 'files') && ctx.config.exec,
-      name => allowsTool(ctx.config, name));
+      name => allowsTool(ctx.config, name), undefined, undefined, () => this.viewer());
+  }
+  private viewer() {
+    this.assertSafe();
+    if (!hasAsset(this.ctx.config, 'desktop')) return undefined;
+    return { control: !this.ctx.config.viewOnly && this.ctx.desktop.status().features.input.available };
   }
   assertSafe() { this.ctx.emergency?.assertSafe(); }
   async close() {
@@ -104,7 +109,10 @@ class NebRuntime implements ConnectorRuntime {
       shared_assets: session.shared_assets, desktop_available: session.desktop_available,
       shell_available: session.shell_available, files_available: session.files_available,
       tools,
-      ...(hasAsset(this.ctx.config, 'desktop') ? { features: { ...this.ctx.desktop.status().features, vnc: { available: false, limitation: 'Use the session-checked desktop preview' } } } : {}),
+      ...(hasAsset(this.ctx.config, 'desktop') ? {
+        viewer: this.viewer(),
+        features: { ...this.ctx.desktop.status().features, vnc: { available: false, limitation: 'Use the session-checked desktop viewer' } },
+      } : {}),
     };
   }
 }

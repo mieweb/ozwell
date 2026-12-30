@@ -13,6 +13,7 @@ import { invalidRequester, requesterOf, tokenOk } from './server.ts';
 import { createBrowserOidc, type BrowserOidcOptions } from './browser-oidc.ts';
 import { browserGuides, browserHome, browserLanding, browserPairing, pairingScriptHash } from './browser-home.ts';
 import { readBrowserSession } from './browser-session.ts';
+import { desktopRoutes, isDesktopRoute } from './desktop-viewer.ts';
 
 import { cliBootstrap, installedDownloads, pairingInstaller, pairingLink } from './pairing-installer.ts';
 
@@ -86,7 +87,7 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
     const read = req.method === 'GET' || req.method === 'HEAD';
     if (route === '/' && read) return;
     if (read && hasSetupFiles && (route === setupRoute || route === setupFileRoute)) return;
-    if ((oidc || browserCookie) && ((route === pairingRoute && req.method === 'POST') ||
+    if ((oidc || browserCookie) && (isDesktopRoute(route) || (route === pairingRoute && req.method === 'POST') ||
         (nebPackagePath && route === nebDownloadRoute && read))) return;
     if (oidc && ((req.method === 'GET' && (req.routeOptions.url === '/auth/login' || req.routeOptions.url === '/auth/callback')) ||
         (req.method === 'POST' && req.routeOptions.url === '/auth/logout'))) return;
@@ -133,6 +134,7 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
       : browserLanding(loginPath, guides));
   });
   if ((oidc || browserCookie) && publicUrl) {
+    desktopRoutes(app, hub, publicUrl.origin, browserSession);
     app.post(pairingRoute, { bodyLimit: 1024 }, async (req, reply) => {
       browserHeaders(reply, true);
       if (req.headers.origin !== publicUrl.origin) throw new DeviceError('forbidden', 'Pair a device from this Orchestrator.', 403);

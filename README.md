@@ -51,7 +51,11 @@ npx ozwell neb --help
 
 **Later starts.** Run `npx ozwell neb` as the same OS user. Neb reconnects to the Orchestrator saved by the installer or a previous CLI pairing. Ctrl+C stops the running daemon and preserves the registration. Bare `npx ozwell` does the same thing. To use only the local service for this run, use `npx ozwell neb --local-only`.
 
-Neb stores two different things in `~/.config/nebuchadnezzar/`. `sharing.json` records which desktop, shell, and files you chose to share. `device.json` holds the paired Orchestrator address and the device's private identity. Keep this file private. The `127.0.0.1:2069` address in the logs is the local diagnostics page. The `neb.channel.connected` log entry identifies the Orchestrator once it accepts the connection.
+**View the desktop.** Share **Desktop**, keep the computer unlocked, and choose **Open desktop** next to the online device in your Orchestrator dashboard. The viewer starts with input off. Choose **Enable control** to click, scroll or type. Press Escape to stop sending input, or pause viewing to free the desktop for an agent. The [Orchestrator relay](docs/orchestrator.md#relay-a-desktop-through-the-firewall) uses Neb's outbound connection. Keep port 2069 private.
+
+For the [local viewer](docs/neb.md#view-and-control-a-desktop) and diagnostics on the same computer, use `npx ozwell neb --local-only --open`. Add `--view-only` to disable browser control.
+
+Neb stores two different things in `~/.config/nebuchadnezzar/`. `sharing.json` records which desktop, shell, and files you chose to share. `device.json` holds the paired Orchestrator address and the device's private identity. Keep this file private. The `neb.channel.connected` log entry identifies the Orchestrator once it accepts the connection.
 
 The CLI depends on an exact release of `@mieweb/neb`. npm installs that runtime alongside the CLI. Neb runs under the OS user who enrolled the device and uses that user’s saved sharing choices. [Neb guide](packages/neb/README.md)
 

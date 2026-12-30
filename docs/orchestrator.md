@@ -336,6 +336,23 @@ A proxy that challenges every path will also challenge visitors to the public
 page and redirect Neb's enrollment requests. Native OIDC allows the HTTPS proxy
 to forward traffic while Orchestrator authenticates each protected route.
 
+### Relay a desktop through the firewall
+
+The signed-in device owner can choose **Open desktop** on the dashboard when an online Neb advertises a shared desktop and viewer support. Both Neb and Orchestrator need compatible builds. Pairing an older device still works. Its dashboard entry omits the link until Neb is updated.
+
+```text
+Owner's browser ── HTTPS ──► Orchestrator ◄── outbound WSS ── Neb on the device
+                      frames and input travel in both directions
+```
+
+1. Configure `ORCHESTRATOR_PUBLIC_URL` with the public HTTPS origin and enable browser sign-in. Allow the browser and the device to reach this origin, typically on TCP 443. Leave Neb bound to loopback. No inbound device port or port forwarding is needed.
+2. Forward `POST /device/v1/enroll` and the WebSocket upgrade for `/device/v1/connect` to Orchestrator. Allow long-lived WebSockets and the 15-second heartbeat. Neb authenticates this connection with its enrolled key. Exempt these device paths from interactive login redirects.
+3. Serve the dashboard, `/desktop-assets/*`, `/devices/:id/desktop` and its `open`, `frame`, `input` and `release` POST routes on the same origin. Preserve the browser cookie and Origin header. Route the viewer and device connection to the same Orchestrator process. Disable caching and body logging at proxies for these routes.
+
+Orchestrator checks the browser session and device ownership for every operation. The browser receives a temporary viewer handle. Orchestrator holds the desktop lease and relays only screenshot, pointer and keyboard operations through the authenticated device channel. The browser needs no local Neb token or operator key. TLS terminates at the relay, so use an Orchestrator you trust with screen contents and input.
+
+One viewer reserves the desktop against other viewers, agents and direct desktop calls on that Neb daemon. The lease lasts 20 seconds and renews during use. Pausing or hiding the tab closes the viewer and requests release after any in-flight operation finishes. If the browser disappears, Neb expires the lease. Neb checks sharing and OS session availability on the device. See [viewer controls and limitations](neb.md#view-and-control-a-desktop).
+
 ### Standalone device downloads
 
 Linux service setup retrieves the release-pinned device installers and verifies their sizes and SHA-256 digests before activation. It stores them under `/opt/ozwell-orchestrator/installers/<release-tag>/`. The remote device needs only the download for its own operating system and CPU.
@@ -345,12 +362,16 @@ The repository’s Orchestrator Docker image also stages these files at build ti
 ### Enroll and connect a device
 
 1. Sign in and click **Add device**. The dashboard creates a single-use link for your account, valid for three minutes.
-2. Download the launcher on the target device. On Windows, double-click the `.exe`. On macOS, open the `.dmg`, then **Connect Neb**. Confirm your Orchestrator address and sharing choices in the app. On Linux, run the downloaded `.sh` with `sh`. The downloads include the runtime and the dependencies for that platform. Choose what to share and keep Neb running.
-3. Click **OK** to return to your devices. The device shows **Online** once it has connected. To connect another device or replace an expired link, click **Add device** again.
+2. Download the launcher on the target device. Each download includes the runtime and dependencies for its platform.
+   - **Windows** — Double-click the `.exe`.
+   - **macOS** — Drag **Ozwell Control** to **Applications**, open the installed copy and select the mounted disk if asked. For older **Connect Neb** downloads, run the app from the disk image. See [Mac setup](neb.md#macos).
+   - **Linux** — Run the downloaded `.sh` with `sh`.
+3. Confirm the Orchestrator address, choose what to share and keep Neb running.
+4. Click **OK** to return to your devices. The device shows **Online** once it has connected. To connect another device or replace an expired link, click **Add device** again.
 
 Treat the setup link and its downloads as private. Anyone with an unused link can enroll one device to its owner. The link stays valid when you download a launcher. Neb redeems it when it registers the device. Configure reverse proxies and request logging to omit the full path for `/pair/*`.
 
-On devices with Node.js 24+ and npm, you can also use the dashboard's terminal commands.
+If you have Node.js 24+ and npm, you can use any terminal commands offered on **Add device**.
 The curl and bundled npx options require a Neb package archive. The Orchestrator
 npm package includes it. For Docker or a source checkout, make the matching
 Neb tarball readable by the service and set `ORCHESTRATOR_NEB_PACKAGE_PATH`
@@ -592,6 +613,8 @@ registrations remain in inventory. Disconnects and reconnects invalidate old
 lease generations. They do not automatically replay mutations.
 
 Neb keeps up to 2,048 receipts and 64 MiB of serialized results per connection.
+The browser viewer uses a separate sequence number for each operation within
+its lease. Frames, input and viewer renewals do not consume this receipt cache.
 When the count limit is reached or less than one full frame of space remains,
 Neb stops admitting new requests, finishes pending calls and reconnects. Acquire
 a fresh lease after reconnecting. The Orchestrator rejects a request larger
@@ -602,9 +625,11 @@ request. Wait for the device to catch up before retrying that request.
 A dispatched call that loses its result may have completed. Treat
 `completion_unknown` as an operator reconciliation task, never a reason to repeat
 a mutation. The broker records unfinished local HTTP and MCP desktop operations
-as well as work received through Orchestrator. A restart during either kind of
-work blocks further desktop access until reconciliation, even without a lease.
-The device can report `coordination.completion_unknown` in this state.
+as well as remote desktop operations, including viewer input. A restart with
+unfinished work in this record blocks further desktop access until reconciliation,
+even without a lease. The device can report `coordination.completion_unknown`
+in this state. Viewer screenshots reserve the desktop while in flight but
+leave no recovery entry.
 If a local action reaches the desktop but fails before it can confirm the
 result, the broker also blocks further desktop work. A failed read or a
 request rejected before dispatch leaves the desktop available.

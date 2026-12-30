@@ -322,7 +322,8 @@ asset selection controls tool exposure, not an operating-system sandbox.
   --emp                   Sever all Neb remote access and latch off
   --rearm                 Clear the EMP only while Neb is stopped
   --emp-file <path>       NEB_EMP_FILE (neb.emp beside the token)
-  --open                  Open Neb's local status/preview page
+  --open                  Open Neb's local desktop viewer
+  --view-only             NEB_VIEW_ONLY (disable browser control and local HTTP input)
   --log-level <level>     NEB_LOG_LEVEL (info)
   --help / --version
 `;

@@ -12,5 +12,5 @@
     "types": ["node"]
   },
   "include": ["src/**/*.ts", "test/**/*.ts"],
-  "exclude": ["test/device-connector.integration.test.ts"]
+  "exclude": ["test/device-connector.integration.test.ts", "test/desktop-viewer.test.ts"]
 }

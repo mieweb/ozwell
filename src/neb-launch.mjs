@@ -14,7 +14,7 @@ function orchestratorOrigin(value) {
 
 function showDestination(origin, paired) {
   process.stderr.write(`${paired ? 'Reconnecting' : 'Connecting'} Neb to ${origin}\n` +
-    'The local URL printed by Neb opens diagnostics for this device. The Orchestrator connection is outbound.\n');
+    'The local URL printed by Neb opens the desktop viewer and diagnostics. The Orchestrator connection is outbound.\n');
 }
 
 // These are existing Neb identities. Never include JSON.parse or URL errors in

@@ -102,7 +102,7 @@ def normalize(source, output):
     with out.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     (output / 'neb-macos-layout.json').write_text(json.dumps({
-        'version': 1, 'sha256': digest, 'length': out.stat().st_size,
+        'version': 1, 'app': 'Ozwell Control', 'sha256': digest, 'length': out.stat().st_size,
         'slot': packed_slot, 'blockChecksumOffset': crc_offset,
         'forkLength': fork_length, 'forkChecksum': fork_crc, 'volumeChecksum': volume_crc,
         'forkShifts': crc_shifts(fork_length - packed_slot - len(SLOT)),
@@ -110,19 +110,20 @@ def normalize(source, output):
     }, indent=2) + '\n')
 
 
-def build_image(app, desktop_helper, output):
+def build_image(app, output):
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         volume = tmp / 'volume'
         volume.mkdir()
-        subprocess.run(['ditto', app, volume / 'Connect Neb.app'], check=True)
-        helpers = volume / '.ozwell-helpers'
-        helpers.mkdir()
-        subprocess.run(['ditto', desktop_helper, helpers / 'CuaDriver.app'], check=True)
+        subprocess.run(['ditto', app, volume / 'Ozwell Control.app'], check=True)
+        (volume / 'Applications').symlink_to('/Applications', target_is_directory=True)
+        # Generated with finder_layout.py so Finder opens in icon view with
+        # the app on the left and Applications on the right, as in the guide.
+        (volume / '.DS_Store').write_bytes(Path(__file__).with_name('FinderLayout').read_bytes())
         (volume / '.ozwell-pairing').write_bytes(SLOT)
         subprocess.run(['hdiutil', 'create', '-quiet', '-fs', 'HFS+', '-layout', 'NONE',
                         '-format', 'UDZO', '-nospotlight', '-srcfolder', volume,
-                        '-volname', 'Connect Neb', tmp / 'compressed.dmg'], check=True)
+                        '-volname', 'Ozwell Control', tmp / 'compressed.dmg'], check=True)
         output.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=output) as staging:
             ready = Path(staging)

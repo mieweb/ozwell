@@ -166,6 +166,8 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   app.addHook('onRequest', async (req) => {
     if (ctx.config.service !== 'neb') return;
     const path = req.routeOptions?.url ?? req.url.split('?')[0]!;
+    if (ctx.config.viewOnly && path.startsWith('/api/v1/input/'))
+      throw new ApiError('permission_denied', 'The desktop viewer is configured for viewing only');
     const asset = assetRoute(path);
     if (asset) { requireAsset(ctx.config, asset); return; }
     // Neb exposes device control metadata plus explicitly shared surfaces. VM
@@ -209,7 +211,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     };
   });
 
-  // Source and packaged builds both keep the preview next to the server module.
+  // Source and packaged builds both keep the viewer next to the server module.
   const staticDir = fileURLToPath(new URL('./web/static/', import.meta.url));
   await app.register(fastifyStatic, { root: staticDir, prefix: '/static/', index: false });
 
@@ -241,8 +243,8 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(async (s) => a11yRoutes(s, ctx));
 
   // A streaming VNC connection cannot check the physical OS lock for each frame.
-  // The native preview uses the guarded screenshot route on all three platforms.
-  app.get('/websockify', async () => { throw new ApiError('feature_unsupported', 'Use the session-checked desktop preview', { feature: 'vnc' }); });
+  // The viewer uses the guarded screenshot route on all three platforms.
+  app.get('/websockify', async () => { throw new ApiError('feature_unsupported', 'Use the session-checked desktop viewer', { feature: 'vnc' }); });
   await app.register(async (s) => mcpRoutes(s, ctx));
   await app.register(async (s) => webRoutes(s, ctx));
   return app;

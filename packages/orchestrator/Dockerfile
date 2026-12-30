@@ -7,6 +7,8 @@ RUN npm ci --no-audit --no-fund
 COPY packages/neb/package.json ../neb/package.json
 COPY packages/neb/src/device/protocol.ts ../neb/src/device/protocol.ts
 COPY packages/neb/src/session.ts ../neb/src/session.ts
+COPY packages/neb/src/web/viewer.ts ../neb/src/web/viewer.ts
+COPY packages/neb/src/web/static ../neb/src/web/static
 COPY packages/orchestrator/tsconfig*.json ./
 COPY packages/orchestrator/src ./src
 RUN npm run build && npm prune --omit=dev
