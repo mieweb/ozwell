@@ -279,6 +279,41 @@ describe('Neb device ledger startup', () => {
     expect(await readdir(dir)).toEqual(['sharing.json']);
   }, 25_000);
 
+  it('keeps an existing token out of startup output and the browser launch URL', async () => {
+    const cli = fileURLToPath(new URL('../../src/neb/cli.ts', import.meta.url));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('NEB_')));
+    const sharing = join(dir, 'sharing.json');
+    const tokenFile = join(dir, 'token');
+    const consoleFile = join(dir, 'console');
+    const secret = 'provisioned/secret+value';
+    await writeFile(sharing, JSON.stringify({ version: 1, assets: [] }));
+    await writeFile(tokenFile, secret + '\n', { mode: 0o400 });
+    // Exercise --open without launching a browser on the test machine.
+    const intercept = 'data:text/javascript,' + encodeURIComponent(`
+      import childProcess from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      const spawn = childProcess.spawn;
+      childProcess.spawn = (cmd, args, options) => {
+        if (!['open', 'xdg-open', 'cmd'].includes(cmd)) return spawn(cmd, args, options);
+        process.stdout.write('browser=' + args.at(-1) + '\\n');
+        setImmediate(() => process.emit('SIGTERM'));
+        return { on() {}, unref() {} };
+      };
+      syncBuiltinESMExports();
+    `);
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [
+      '--import', intercept, '--import', 'tsx', cli, '--open', '--port', '0',
+      '--sharing-file', sharing, '--token-file', tokenFile, '--connector-state-file', stateFile,
+    ], { env: { ...env, OZWELL_COMPUTER_CONSOLE: consoleFile }, timeout: 10_000 });
+    const mirrored = await readFile(consoleFile, 'utf8');
+    for (const output of [stdout, stderr, mirrored]) {
+      expect(output).not.toContain(secret);
+      expect(output).not.toContain(encodeURIComponent(secret));
+    }
+    expect(stdout).toMatch(/^browser=http:\/\/127\.0\.0\.1:\d+\/$/m);
+    expect(await readFile(tokenFile, 'utf8')).toBe(secret + '\n');
+  }, 15_000);
+
   it('restores local-only state before binding the CLI listener and unlocks on listen failure', async () => {
     const busy = createServer();
     await new Promise<void>(resolve => busy.listen(0, '127.0.0.1', resolve));

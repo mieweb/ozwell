@@ -93,7 +93,7 @@ function stop(error) {
   if (login) {
     login.hidden = !signIn;
     if (signIn) {
-      if (rejectedToken) el('message').textContent = 'That access token was not accepted. Check the token printed by Neb and try again.';
+      if (rejectedToken) el('message').textContent = 'That access token was not accepted. Check your local Neb token and try again.';
       el('token').focus();
     }
   }

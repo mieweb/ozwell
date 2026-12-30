@@ -143,18 +143,18 @@ export function waitReady(provider: Provider, c: Computer, timeoutMs: number, st
   const { id, owner } = c;
   return tracer.startActiveSpan('readiness.poll', { attributes: { 'ozwell.instance_id': c.id, 'ozwell.starting': starting } }, async (span) => {
     const end = Date.now() + timeoutMs;
-    let last = { c: c as Computer | null, ready: false };
     try {
       for (let attempt = 1; ; attempt++) {
-        last = await isReady(provider, id, owner);
+        const last = await isReady(provider, id, owner);
+        // The allocation can disappear between polls or change during the health request.
+        const current = requireOwned(last.c, id, owner);
         // /health can answer before the provider stops reporting the computer as stopped.
-        const ready = last.ready && !last.c?.stopped;
-        const dead = last.c?.stopped ? !(starting || settling(last.c)) : ['failed', 'missing', 'dead'].includes(last.c?.status ?? '');
-        span.addEvent('attempt', { attempt, 'ozwell.status': last.c?.status ?? 'missing', 'ozwell.health_ok': last.ready });
+        const ready = last.ready && !current.stopped;
+        const dead = current.stopped ? !(starting || settling(current)) : ['failed', 'missing', 'dead'].includes(current.status);
+        span.addEvent('attempt', { attempt, 'ozwell.status': current.status, 'ozwell.health_ok': last.ready });
         if (ready || dead || Date.now() >= end) {
           span.setAttributes({ 'ozwell.ready': ready, 'ozwell.attempts': attempt, 'ozwell.dead': dead });
-          // A provider may mutate its record while the health request is in flight.
-          return { c: { ...requireOwned(last.c ?? c, id, owner) }, ready };
+          return { c: { ...current }, ready };
         }
         await new Promise((r) => setTimeout(r, intervalMs));
       }
@@ -290,8 +290,16 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     return requireOwned(c, id, user.id);
   };
 
-  const waitForMine = (c: Computer, starting = false) =>
-    waitReady(provider, requireOwned(c, c.id, user.id), deps.readyTimeoutMs ?? CREATE_WAIT_MS, starting);
+  const waitForMine = async (c: Computer, starting = false) => {
+    const id = c.id;
+    try {
+      return await waitReady(provider, requireOwned(c, id, user.id), deps.readyTimeoutMs ?? CREATE_WAIT_MS, starting);
+    } catch (e) {
+      // A desktop call must not reuse the address cached by the initial ownership lookup.
+      if (e instanceof InstanceError && e.reason === 'target_unavailable') deps.cache?.delete(id);
+      throw e;
+    }
+  };
 
   const startComputer = async (initial: Computer) => {
     const { id } = initial;

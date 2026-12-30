@@ -142,8 +142,11 @@ Start Neb with `--view-only` to disable control through the Orchestrator viewer 
 
 ## Local access and configuration
 
-The default listener is `127.0.0.1:2069`. Use the access URL printed at startup
-for the local desktop viewer and diagnostics. The token also works as a Bearer credential
+The default listener is `127.0.0.1:2069`. Open the local viewer URL printed at startup
+or use `--open`. Only a newly generated token appears in the startup link.
+On later starts, or when you supply a credential, the viewer opens without a token
+in the URL. If prompted, enter the configured token or the value in the token file
+shown at startup. The token also works as a Bearer credential
 for `http://127.0.0.1:2069/api/v1/*` and `http://127.0.0.1:2069/mcp`. Keep the
 endpoint and token private: desktop input operates real applications with their
 existing access. Use a different port for each concurrently running daemon;

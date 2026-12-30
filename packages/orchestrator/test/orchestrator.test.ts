@@ -425,6 +425,24 @@ describe('computers that report stopped while they are created (opensource-serve
     try { await fn(); } finally { base = prev; await s.close(); }
   }
 
+  it('rejects a computer deleted before its readiness poll and forgets its cached address', async () => {
+    const p = memoryProvider(instance.url, 'inst-token');
+    const original = await p.create({ owner: { id: 'alice' } });
+    const get = p.get;
+    p.get = async id => {
+      const record = await get(id);
+      await p.destroy(id); // The ownership lookup succeeds, then the allocation disappears.
+      return record;
+    };
+    await withServer(p, 0, async () => {
+      for (const name of ['get_computer', 'screenshot']) {
+        const result = await tool('alice', name, { instance_id: original.id });
+        expect(result).toMatchObject({ isError: true, data: { error: { reason: 'target_unavailable' } } });
+        expect(JSON.stringify(result)).not.toContain('inst-token');
+      }
+    });
+  });
+
   it('rejects provider records reassigned in place while the health request is pending', async () => {
     const p = memoryProvider(instance.url, 'old-token');
     const original = await p.create({ owner: { id: 'alice' } });
