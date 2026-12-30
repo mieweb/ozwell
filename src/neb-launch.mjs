@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-function orchestratorOrigin(value) {
+export function orchestratorOrigin(value) {
   const url = typeof value === 'string' && URL.parse(value);
   if (url && url.href === url.origin + '/' && (url.protocol === 'https:'
       || (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)))) {

@@ -45,13 +45,24 @@ npx ozwell neb configure
 npx ozwell neb --help
 ```
 
-**First start.** Run `npx ozwell neb` and enter the HTTPS address of your Orchestrator. Open the displayed address, sign in, and choose **Add device**. Paste its pairing link or copied curl command at the hidden terminal prompt. You can also paste a pairing link directly at the first prompt. On a graphical machine the CLI tries to open the dashboard for you. For unattended first-time setup, supply `--orchestrator <url> --enrollment-token-file <path>`.
+**First start.** Run `npx ozwell neb` and enter the HTTPS address of your Orchestrator. Open the displayed address, sign in, and choose **Add device**. Paste its pairing link or copied curl command at the hidden terminal prompt. You can also paste a pairing link directly at the first prompt. On a graphical machine the CLI tries to open the dashboard for you. For unattended first-time setup, supply `--orchestrator <url> --enrollment-token-file <path>`. Neb uses `POST /device/v1/enroll` once, then connects to `/device/v1/connect`. Local tests can use HTTP on `127.0.0.1`, `localhost` or `[::1]`. Use HTTPS elsewhere.
 
 **Later starts.** Run `npx ozwell neb` as the same OS user. Neb reconnects to the Orchestrator saved by the installer or a previous CLI pairing. Ctrl+C stops the running daemon and preserves the registration. Bare `npx ozwell` does the same thing. To use only the local service for this run, use `npx ozwell neb --local-only`.
 
 Neb stores two different things in `~/.config/nebuchadnezzar/`. `sharing.json` records which desktop, shell, and files you chose to share. `device.json` holds the paired Orchestrator address and the device's private identity. Keep this file private. The `127.0.0.1:2069` address in the logs is the local diagnostics page. The `neb.channel.connected` log entry identifies the Orchestrator once it accepts the connection.
 
 On first use, the CLI installs the pinned Neb runtime into the OS user's cache and checks the archive's SHA-512 digest. Agent-only hosts use the agent commands independently of that installation. The device daemon is developed in [ozwell-computer](https://github.com/mieweb/ozwell-computer/pull/80).
+
+### List devices or sign in from a trusted operator host
+
+On a host that already has the Orchestrator service credential in `ORCHESTRATOR_TOKEN`, choose the user with `--user` or `OZWELL_USER_ID`. Use a trusted HTTPS origin, or HTTP on loopback for local testing.
+
+```sh
+ozwell devices list --server https://orchestrator.example.org --user alice
+ozwell devices login --server https://orchestrator.example.org --user alice
+```
+
+`list` prints device IDs, names and online status as JSON. Open the one-time link from `login` in a private browser window to manage that user’s devices. Keep the link out of logs and chat. Leave the service credential on the operator host. The device itself needs only the Neb pairing steps above.
 
 ## Development and releases
 
